@@ -95,6 +95,14 @@ typedef struct WqXrTable {
     // (3 s) and that it must hold to go up (10 s), for 30 fps; the lowest fraction of the mode's lines
     bool dynres;
     float dynresLowFps, dynresHighFps, dynresMin;
+    // the seconds under the low fps for a step down and over the high one for a step up, and the fps
+    // under which a step down is two
+    float dynresDownS, dynresUpS, dynresDrop2Fps;
+    // the thermal cap on the same lines (xr.ini thermal_dynres, pc_vr_dynres.cpp; on by default, with or
+    // without dynres): on; the thermal headroom over which it goes down and under which it may come back
+    // up (1 = severe throttling), and the lowest fraction of the mode's lines it may go to
+    bool thermalDynres;
+    float thermalHeadroomHigh, thermalHeadroomLow, thermalMin;
     // the title screen (xr.ini intro_2d): on the giant screen, flat, whatever the mode, while it shows
     bool intro2d;
 } WqXrTable;

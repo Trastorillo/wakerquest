@@ -725,13 +725,15 @@ const PcSettingDesc kBuiltins[] = {
      "Scale of the game's picture in the headset (1.00 = 1080 lines) in the current mode: each mode (screen, "
      "screen in 3D, bubble, window) keeps its own. Higher = sharper and more GPU work. Applies at once."},
     {"COS_VR_DYNRES", "Resolución dinámica",
-     "Baja la resolución del modo un escalón (una décima) si el juego se queda por debajo de 27 fps más de 3 s, "
-     "y la vuelve a subir cuando aguanta los 30 fps; nunca por debajo del 70 % (xr.ini: dynres_low_fps, "
-     "dynres_high_fps, dynres_min). Cada cambio da un tirón de un cuadro.",
+     "Baja la resolución del modo un escalón (una décima) si el juego se queda por debajo de 27 fps durante 1 s "
+     "(dos por debajo de 20), y la vuelve a subir cuando aguanta los 30 fps 10 s; nunca por debajo del 70 % "
+     "(xr.ini: dynres_low_fps, dynres_high_fps, dynres_min, dynres_down_s, dynres_up_s, dynres_drop2_fps). "
+     "Cada cambio da un tirón de un cuadro.",
      PC_SETTING_TAB_VR, 0, CHOICES(kOnOff), "1", applyVr, (void*)"dynres", 10, "Dynamic resolution",
-     "Lowers the mode's resolution one step (a tenth) when the game stays under 27 fps for over 3 s, and raises "
-     "it again when it holds 30 fps; never under 70 % (xr.ini: dynres_low_fps, dynres_high_fps, dynres_min). "
-     "Each change makes a one-frame hitch."},
+     "Lowers the mode's resolution one step (a tenth) when the game stays under 27 fps for 1 s (two under 20), "
+     "and raises it again when it holds 30 fps for 10 s; never under 70 % (xr.ini: dynres_low_fps, "
+     "dynres_high_fps, dynres_min, dynres_down_s, dynres_up_s, dynres_drop2_fps). Each change makes a one-frame "
+     "hitch."},
     {"COS_VR_REFRESH", "Frecuencia", "Refresco de las gafas en el modo actual: cada modo guarda la suya. 72 Hz calienta menos y gasta menos batería; 90 Hz muestra los 30 fps más regulares.",
      PC_SETTING_TAB_VR, 0, CHOICES(kVrRefresh), "72", applyVr, (void*)"mode_refresh", 10, "Refresh rate",
      "The headset's refresh rate in the current mode: each mode keeps its own. 72 Hz runs cooler and saves battery; 90 Hz shows the game's 30 fps more evenly."},

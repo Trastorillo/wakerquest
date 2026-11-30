@@ -82,7 +82,7 @@ int pc_npc_distance_hidden(void* actor);
    0 left out (as culled). pc_veg_far_scale: the far plane's factor a packet widens the clipper by (the
    game's, or 1 while plants are cut). pc_veg_scale_mtx: a model(-view) matrix scaled about its origin.
    pc_veg_distance_saturated: 1 at vegetation_min and still overloaded, or the adaptive cut off (the
-   dynamic resolution's turn). */
+   dynamic resolution's turn up to 2.1.1; 2.2: unused, pc_vr_dynres.cpp no longer waits for it). */
 float pc_veg_draw_scale(float x, float y, float z, float radius);
 float pc_veg_far_scale(float gameScale);
 /* A palm's (Obj_Lpalm) scale: pc_veg_draw_scale's, and its own fixed distance (xr.ini palm_draw_distance)

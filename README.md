@@ -19,6 +19,27 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.2
+
+- **Reproyección con una malla más fina:** la malla se ajusta a la profundidad del juego (un vértice cada 3
+  texels de profundidad, que tiene la mitad de líneas que la imagen; cada 4 o más solo si la profundidad pasa de
+  900 texels de lado, para no superar unos 300 vértices por lado) y desaparece la pequeña cuadrícula que se veía
+  al moverte, sobre todo a resoluciones bajas. Nueva clave `reprojection_grid` en `xr.ini` (`1` = malla fina, por
+  defecto; `0` = la malla de la 2.1).
+- **Nuevos valores por defecto** de resolución y de cada modo (pantalla, ventana, maqueta e inmersivo) para las
+  instalaciones nuevas. Una instalación existente conserva su `xr.ini` tal cual; las claves que falten toman el
+  valor por defecto, salvo `stereo_resolution`, `window_resolution` y `diorama_resolution`, que toman el de
+  `resolution`, y `stereo_refresh`, `window_refresh` y `diorama_refresh`, que toman el de `refresh`.
+- **La ventana, a resolución fija:** dibuja siempre con `window_resolution`, sea cual sea su tamaño; solo la
+  bajan la resolución dinámica y la térmica. `window_res_by_size = 1` recupera lo de antes (menos líneas a partir de 1,6 m).
+- **Resolución según la temperatura:** si las gafas se calientan (margen térmico de Android por encima de
+  `thermal_headroom_high` = 0,85, o estado moderado), la resolución baja un escalón al momento y otro cada 20 s hasta `thermal_min`
+  (0,6) y vuelve a subir uno tras 60 s por debajo de `thermal_headroom_low` (0,7). Clave `thermal_dynres`
+  (`1` por defecto), independiente de `dynres`.
+- **Resolución dinámica más rápida:** baja un escalón tras 1 s por debajo de 27 fps (`dynres_down_s`), dos de
+  golpe por debajo de 20 fps (`dynres_drop2_fps`), sin esperar a la vegetación adaptativa; sube tras 10 s a
+  30 fps (`dynres_up_s`).
+
 ### Novedades de la 2.1
 
 - **Reproyección, bordes corregidos (en parte):** los objetos cercanos ya no se estiran como una lámina de goma
@@ -302,6 +323,21 @@ background. With your head still, the picture is the same as 2.0's. It is not pe
 depth's resolution (a bit stepped) and big gaps are filled with stretched background. It costs a little more
 GPU than 2.0 (over 1 ms a refresh in our tests); if you notice stutter, `reprojection_edges = 0` in `xr.ini`
 goes back to 2.0 (`2` = diagnostics, tints the detected edges).
+
+New in 2.2: reprojection with a finer mesh, fitted to the game's depth (a vertex every 3 depth texels, the depth
+having half the picture's lines; every 4 or more only past 900 depth texels on a side, to stay under about 300
+vertices a side), so the small grid you could see as you moved, mostly at lower resolutions, is gone. New `xr.ini`
+key `reprojection_grid` (`1` = fine mesh, the default; `0` = 2.1's mesh). Also new resolution and mode defaults
+(screen, window, diorama and immersive) for fresh installs; an existing install keeps its `xr.ini` as it is, and
+keys missing from it take the defaults, except `stereo_resolution`, `window_resolution` and `diorama_resolution`,
+which take `resolution`'s value, and `stereo_refresh`, `window_refresh` and `diorama_refresh`, which take
+`refresh`'s. The window now always draws at `window_resolution`, whatever its size, lowered only by the dynamic
+and thermal resolution (`window_res_by_size = 1` brings back fewer lines past 1.6 m). When the headset heats up (Android's
+thermal headroom over `thermal_headroom_high`, 0.85, or a moderate thermal status) the resolution goes down a
+step at once, another every 20 s, to `thermal_min` (0.6) and back up one after 60 s under `thermal_headroom_low` (0.7); key
+`thermal_dynres` (`1` by default), independent of `dynres`. The dynamic resolution reacts faster: one step down
+after 1 s under 27 fps (`dynres_down_s`), two under 20 fps (`dynres_drop2_fps`), without waiting for the
+adaptive vegetation; up after 10 s at 30 fps (`dynres_up_s`).
 
 New in 1.6.1: the eye switch is whole and centred (the disc's texture is a quarter of the eye, mirrored by the game).
 

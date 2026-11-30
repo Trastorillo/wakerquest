@@ -26,7 +26,7 @@
 // - Never in an event (a cutscene, a dialogue) nor in a first-person view (the telescope, the picto
 //   box, aiming): everything drawn, as pc_npc_distance.cpp does for the characters.
 // - pc_veg_distance_saturated: at vegetation_min and still overloaded (or the adaptive cut off), for
-//   the dynamic resolution (pc_vr_dynres.cpp), the second step: it goes down only then.
+//   the dynamic resolution (pc_vr_dynres.cpp), which went down only then up to 2.1.1 (2.2: not waited for).
 // - The title screen (pc_npc_distance.cpp's introCinematic: its stage, sea_T, Outset behind the logo;
 //   fase 2, before 1.0.8's opening event on Outset), event or not, Link or not, adaptive cut or not: the
 //   plants farther than kIntroVegUnits (25 m) and the palms farther than kIntroPalmUnits (45 m) from the

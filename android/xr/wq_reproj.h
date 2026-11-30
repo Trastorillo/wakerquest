@@ -46,7 +46,9 @@ void init(const Egl& egl);
 // edges (xr.ini reprojection_edges, only while refine is 0): 1 the grid's cells across a depth edge drawn as two
 // layers, the near moved rigidly over the background stretched alone (no sheet from the near to the far); 0 the
 // grid alone (as 2.0); 2 as 1, the edge cells tinted (a diagnosis).
-void configure(XrSession session, int mode, int refine, int edges);
+// grid (xr.ini reprojection_grid): 1 the fine grid, a vertex every 3 texels of the eye's depth on their centres (its
+// size follows the resolution); 0 the fixed 160 x 90 grid (as 2.1).
+void configure(XrSession session, int mode, int refine, int edges, int grid);
 int mode();
 
 // copyNewestFrame, a diorama frame with its eyes' depth, after its fences, with the copy program and its uniforms

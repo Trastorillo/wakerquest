@@ -87,7 +87,8 @@ float clampf(float v, float lo, float hi) { return !std::isfinite(v) ? lo : v < 
 
 // ---- Settings (<files>/user/xr.ini) --------------------------------------------------------------
 
-// The window's size against its cost (windowLines): its eyes are the EFB (lines times the head's aspect)
+// The window's size against its cost (windowLines, only with window_res_by_size = 1; 2.2: off by
+// default, the window at window_resolution whatever its size, lowered only by dynres): its eyes are the EFB (lines times the head's aspect)
 // stretched over the window's fitted frustum, and a wider window shows more of the world, so above
 // kWindowRefWidth the internal resolution falls as ref / width, in steps of kWindowStep lines (0.05 of
 // the scale), never below kWindowMinLines (0.60); kWindowMaxWidth is where that floor is reached from
@@ -101,14 +102,16 @@ constexpr int kWindowMinLines = 648;
 constexpr int kWindowStep = 54;
 
 // The defaults (fase 2): the values Trasto plays with (his xr.ini of 1.0.8-fase1; of 2-11-2026 since 1.1.4:
-// the window mode), the places included but the bubble's turn and the ambience's place;
+// the window mode), the places included but the bubble's turn and the ambience's place. 2.2: his resolutions
+// and each mode's sizes, distances, heights and scales of 30-11-2026; not where a grip put things to the
+// side or turned them, nor the game cameras he moved or raised (screen_cam_depth, window_lift, immersive_*);
 // the file a fresh install writes (kDefaultSettings) holds the same. The resolutions' -1 stays (older files).
 struct Settings {
-    float distance = 0.916f; // m in front of where the player looked at the start
-    float width = 0.65f;     // m; the height follows the picture (16:9 widescreen, 4:3 without)
-    float screenScale = 1.0f;  // 1.1.8: the game's world on the giant screen, as the window's scale (more: smaller, deeper)
+    float distance = 1.074f; // m in front of where the player looked at the start
+    float width = 0.85f;     // m; the height follows the picture (16:9 widescreen, 4:3 without)
+    float screenScale = 0.94f;  // 1.1.8: the game's world on the giant screen, as the window's scale (more: smaller, deeper)
     float screenCamDepth = 0.0f;  // 1.1.9: the game camera moved along its view on the giant screen (m of the game; more: closer)
-    float height = -0.179f;  // m above eye height
+    float height = -0.103f;  // m above eye height
     float screenX = -0.015f; // m to the right (a grip moves it, as the window's)
     float screenYaw = 7.3f;  // degrees, turned to the left (a grip turns it)
     bool screenFrame = true; // the wooden frame around it (drawn here, procedurally)
@@ -129,33 +132,37 @@ struct Settings {
     // twice the drawing (stereo_resolution has fewer lines for it). mode = pantalla: on is Pantalla 3D, off
     // Pantalla (1.1.9: the settings show them as one mode; xr.ini keeps both keys, as older files have them)
     bool stereo = true;
-    float stereoStrength = 0.1f;    // how far the distance moves per eye, in half picture widths
-    float stereoFocus = 200.0f;     // the depth (game units) that stays on the screen; nearer comes out of it
-    float bowStereoStrength = 0.007f;  // 1.2.1: the depth while aiming the bow, as it is (no width nor scale in it)
+    float stereoStrength = 0.108f;  // how far the distance moves per eye, in half picture widths
+    float stereoFocus = 100.0f;     // the depth (game units) that stays on the screen; nearer comes out of it
+    float bowStereoStrength = 0.009f;  // 1.2.1: the depth while aiming the bow, as it is (no width nor scale in it)
     float hudWidth = 0.9f;          // the diorama's HUD panel, metres across (behind the model)
     // the game's internal height in pixels in the headset (COS_FB_SCALE = lines / 480), one per mode
     // (activeResolution): resolution for the flat giant screen, diorama_resolution for the bubble,
     // stereo_resolution for the giant screen in 3D, window_resolution for the window. Applied at start and again when the mode or
     // the 3D changes (pc_menu.cpp syncVrResolution); 0 = the headset window's own (4128x2208, too much).
-    // -1 (a file without the key, older ones): resolution's. A fresh install's file has each (1080, 918,
-    // 864 and 1188: the bubble and the flat screen the sharpest).
-    int resolution = 1080;        // 1.00 of 1080 lines (the menu's scale); 1.1.9: the flat screen holds more than 972
-    int stereoResolution = -1;    // the 3D draws every frame twice: 918 (0.85) by default
-    int windowResolution = -1;    // the window draws a wider view per eye: 864 (0.80) by default
-    int dioramaResolution = -1;   // the bubble's own (resolution's while the file has none; 1188 in a new file)
+    // -1 (a file without the key, older ones): resolution's. A fresh install's file has each (2.2: 1404, 972,
+    // 864 and 918: the flat screen the sharpest).
+    int resolution = 1404;        // 1.30 of 1080 lines (the menu's scale); 1.1.9: the flat screen holds more than 972
+    int stereoResolution = -1;    // the 3D draws every frame twice: 972 (0.90) in a new file
+    int windowResolution = -1;    // the window draws a wider view per eye: 864 (0.80) in a new file
+    int dioramaResolution = -1;   // the bubble's own (resolution's while the file has none; 918 in a new file)
+    // 2.2: the window at window_resolution whatever its width (only the dynamic resolution lowers it); 1 =
+    // fewer lines past kWindowRefWidth (windowLines), as up to 2.1.1: the player saw two resolutions only,
+    // and a lower one as the window grew
+    bool windowResBySize = false;
     // the diorama (mode = maqueta, pc_vr_diorama.cpp): the world as a model in the room, in a bubble
     // (a sphere, as GalaxyQuest's) or on a table (a box)
     bool diorama = false;                        // the default mode: ventana (1.1.4; maqueta before)
     bool sphere = true;
-    float tableWidth = 3.0f, tableDepth = 0.7f;  // m: the bubble's diameter, or the table's width and depth
-    float tableSpan = 60.0f;                     // m of the game's world across it (more: more to draw)
-    float tableDistance = 0.469f;                // m, its middle in front of the eyes
-    float tableHeight = 0.238f;                  // m, Link (the table's top) below the eyes
+    float tableWidth = 0.77f, tableDepth = 0.7f;  // m: the bubble's diameter, or the table's width and depth
+    float tableSpan = 70.5f;                     // m of the game's world across it (more: more to draw)
+    float tableDistance = 0.379f;                // m, its middle in front of the eyes
+    float tableHeight = 0.224f;                  // m, Link (the table's top) below the eyes
     float tableFade = 0.05f;                     // m, the edges' fade
-    bool tableFollowYaw = false;                 // the world turns with the game camera
+    bool tableFollowYaw = true;                  // the world turns with the game camera
     bool viewRelative = true;                    // the left stick relative to the player's view of the model
     bool autoScreen = true;                      // first-person views on the giant screen
-    bool windowHudOn = false;                    // the window: the HUD and dialogues over it (else on panels)
+    bool windowHudOn = true;                     // the window: the HUD and dialogues over it (else on panels)
     // the window's HUD moved, turned and sized by a grip on it (1.1.4): window_hud_pose (x, y, z in metres
     // in the window's own space, from where the window puts it; yaw in degrees) and window_hud_scale
     float windowHudPose[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -168,7 +175,7 @@ struct Settings {
     // the talk zoom (pc_vr_diorama.cpp): during cutscenes and dialogues the bubble closes in on who
     // talks (talk_zoom of its span) and the game's 2D (the dialogue box) shows on a panel beside it
     bool talkZoomOn = true;
-    float talkZoom = 0.6f;
+    float talkZoom = 0.7f;
     bool talkScreen = true;
     // see Link through what stands in front of him (Aurora patch 0031): a hole this many of the game's
     // metres around him
@@ -179,7 +186,7 @@ struct Settings {
     // the room's ambience (mode = pantalla, pc_vr_ambient.cpp): the game's own seagulls, crabs, small
     // birds, wind lines and rain drawn again outside the giant screen, fading with the distance from it
     bool ambient = true;        // on since 1.0.5 (tried live)
-    float ambientRange = 4.5f;  // m from the screen's edge where it has faded out
+    float ambientRange = 3.0f;  // m from the screen's edge where it has faded out
     bool ambientTestLink = false;  // the test's actor: Link instead of the nearest seagull
     bool ambientMask = true;       // hidden where the screen is (0: drawn over it too, for the tests)
     // the giant screen's ambience moved and sized by hand (ambient_move: the grips hold it instead of
@@ -189,15 +196,15 @@ struct Settings {
     bool ambientFlowers = false;  // the flowers on the game's screen, fixed in the room (1.2.6)
     // the immersive mode (mode = inmersivo, 1.4): `window` is true with it, without the window's mask
     bool immersive = false;
-    float immersiveLink = 0.65f;   // m, Link's height: how large the world is around the player
+    float immersiveLink = 0.30f;   // m, Link's height: how large the world is around the player
     float immersiveDepth = 0.0f;   // m, the camera moved forward (grip izquierdo + stick izquierdo)
     float immersiveLift = 0.0f;    // m, the camera raised (grip derecho + stick izquierdo)
-    int immersiveResolution = 1080;  // lines: 1080 still ran smooth on the headset
+    int immersiveResolution = 1512;  // lines (2.2; 1080 before)
     bool roofOpen = false;
     float roofWall = 1.0f;    // m above the floor, the walls once down
     float roofRadius = 2.5f;  // m around the room's middle, where they stand
     bool ambientWorld = true;  // anchored in the room (the world's, around Link); false: the game camera's view
-    float ambientX = 0.236f, ambientY = 0.394f, ambientZ = -0.244f, ambientYaw = -26.3f, ambientScale = 1.05f;
+    float ambientX = 0.236f, ambientY = 0.394f, ambientZ = -0.244f, ambientYaw = -26.3f, ambientScale = 0.81f;
     float tableX = 0.096f;                       // m, to the right of straight ahead (the grip moves it)
     float tableYaw = -19.0f;                     // degrees, the world turned by the grip (-180..180)
     float dialogueBack = 0.3f;                   // m, the dialogue panel behind the model's middle
@@ -217,16 +224,16 @@ struct Settings {
     // nearer than that comes out, up to window_popout); each eye looks through it from
     // where it is, and what is near comes out of it toward the player (window_popout)
     bool window = true;  // the default mode (1.1.4)
-    float windowWidth = 0.45f;    // m across, up to kWindowMaxWidth
-    float windowDistance = 0.654f;  // m, its middle in front of the eyes
-    float windowHeight = -0.176f; // m above eye height
+    float windowWidth = 0.48f;    // m across, up to kWindowMaxWidth
+    float windowDistance = 0.641f;  // m, its middle in front of the eyes
+    float windowHeight = -0.171f; // m above eye height
     float windowX = -0.218f;      // m to the right (a grip moves it)
     float windowYaw = 16.7f;      // degrees, turned to the left (a grip turns it)
-    float windowScale = 8.0f;     // the game's metres per metre of the room (more: the world smaller)
+    float windowScale = 20.0f;    // the game's metres per metre of the room (more: the world smaller)
     float windowLift = 0.078f;    // the game camera raised in the window (m of the room; grips + left stick)
     float windowDepth = 0.1f;     // m, the game camera's eye in front of the window (caps the pop-out)
     bool windowPopoutOn = true;   // near things come out of the window (off: cut at its plane)
-    float windowPopout = 0.1f;     // m, how far
+    float windowPopout = 1.3f;     // m, how far
     float windowDrawDistance = 200.0f;  // the game's metres at scale 1 (more with window_scale): the sea's
                                         // horizon; farther actors and models are not drawn
     float npcDrawDistance = 20.0f;  // the game's metres from Link: the characters (NPC_*) farther are not
@@ -241,15 +248,27 @@ struct Settings {
     float palmDrawDistance = 30.0f;  // the palms (Obj_Lpalm) always within this many of the game's metres
                                      // from Link, fading at the edge (the game draws them 2.4 times its far
                                      // plane); 0 = as the game
-    // the dynamic resolution (pc_vr_dynres.cpp, on by default): the second step after the vegetation's
-    // adaptive distance (only once that is at vegetation_min and the GPU still does not keep up, while
-    // vegetation_adaptive is on): the mode's lines go down one step (a
-    // tenth of them) when the game stays under dynres_low_fps for 3 s, and up one when it holds
-    // dynres_high_fps for 10 s (longer after a step up that did not hold); never under dynres_min of them
+    // the dynamic resolution (pc_vr_dynres.cpp, on by default): the mode's lines go down one step (a
+    // tenth of them) when the game stays under dynres_low_fps for dynres_down_s (1 s; 2.2: 3 s before,
+    // and only once the vegetation's adaptive distance was at vegetation_min), two at once under
+    // dynres_drop2_fps (20), and up one when it holds dynres_high_fps for dynres_up_s (10 s; longer after
+    // a step up that did not hold); never under dynres_min of them
     bool dynres = true;
     float dynresLowFps = 27.0f;
     float dynresHighFps = 29.5f;
     float dynresMin = 0.7f;
+    float dynresDownS = 1.0f;
+    float dynresUpS = 10.0f;
+    float dynresDrop2Fps = 20.0f;
+    // 2.2: the thermal cap (pc_vr_dynres.cpp, on by default, with or without dynres): the headset's thermal
+    // headroom (AThermal, a 10 s forecast; 1 = severe throttling) over thermal_headroom_high, or its thermal
+    // status at moderate or worse, takes the mode's lines down a step (a tenth), another every 20 s while it
+    // stays so, never under thermal_min of them; under thermal_headroom_low for 60 s, a step back up.
+    // The lower of the two caps (dynres's, this) is the one drawn.
+    bool thermalDynres = true;
+    float thermalHeadroomHigh = 0.85f;
+    float thermalHeadroomLow = 0.7f;
+    float thermalMin = 0.6f;
     // the special scenes (pc_vr_diorama.cpp): some cutscenes (the Helmaroc King taking Aryll on Outset).
     // In the bubble, it closes in on the bird (special_zoom of its span); with special_window, through
     // the window in any mode instead, at the world's own size, the camera deep in front of it and much
@@ -271,6 +290,9 @@ struct Settings {
     // reprojection_edges: the depth edges as two layers, the near moved rigidly over the background (wq_reproj.cpp;
     // only with reprojection_refine 0); 0 the grid alone (as 2.0), 2 the edge cells tinted
     int reprojectionEdges = 1;
+    // reprojection_grid: 1 the fine grid (a vertex every 3 texels of the eye's depth, on their centres), 0 the fixed
+    // 160 x 90 one (as 2.1)
+    int reprojectionGrid = 1;
 };
 
 const char kDefaultSettings[] =
@@ -284,16 +306,16 @@ const char kDefaultSettings[] =
     "# alone is the game's Z. Saved here when let go.\n"
     "# distance and width in metres, height in metres above the eyes,\n"
     "# passthrough 1 = the room around the screen, the window and the bubble, 0 = black (open roof: a beach).\n"
-    "distance = 0.916\n"
-    "width = 0.65\n"
+    "distance = 1.074\n"
+    "width = 0.85\n"
     "# screen_scale 1 = the screen's 3D as it is; more: the world smaller, deeper. The eyes' separation does not\n"
     "# grow with width (1.1.8): stereo_strength is for width 0.65 and shrinks as the screen grows.\n"
-    "screen_scale = 1\n"
+    "screen_scale = 0.94\n"
     "# screen_cam_depth = the game camera moved along its view on the giant screen, in metres of the game\n"
     "# (-5 to 5; more: closer; left grip + left stick). Off in cutscenes, dialogues and first person; forward\n"
     "# it stops short of Link.\n"
     "screen_cam_depth = 0\n"
-    "height = -0.179\n"
+    "height = -0.103\n"
     "# screen_x (m to the right) and screen_yaw (degrees): a grip moves and turns the screen, both\n"
     "# grips change its width (saved here); screen_frame 1 = a frame around it.\n"
     "screen_x = -0.015\n"
@@ -315,23 +337,25 @@ const char kDefaultSettings[] =
     "window_refresh = 72\n"
     "diorama_refresh = 72\n"
     "cpu_low = 0\n"
-    "# 3D: stereo 1/0 (with mode = pantalla, Pantalla 3D or Pantalla); stereo_strength = depth of what is far (0.004-0.3; 0.1 at the default width 0.65, the effective one is scaled by width),\n"
+    "# 3D: stereo 1/0 (with mode = pantalla, Pantalla 3D or Pantalla); stereo_strength = depth of what is far (0.004-0.3; for width 0.65, the effective one is scaled by width),\n"
     "# stereo_focus = the distance in the game that stays on the screen (50-2500); in cutscenes and dialogues\n"
     "# everything stays behind the screen.\n"
     "stereo = 1\n"
-    "stereo_strength = 0.1\n"
-    "stereo_focus = 200\n"
+    "stereo_strength = 0.108\n"
+    "stereo_focus = 100\n"
     "# bow_stereo_strength = the depth while aiming the bow (0-0.3); a grip + the right stick while aiming sets it.\n"
-    "bow_stereo_strength = 0.007\n"
+    "bow_stereo_strength = 0.009\n"
     "# the game's internal height in pixels per mode (864, 918, 1080, 1404...), applied when the mode or\n"
     "# the 3D changes: resolution = the giant screen, diorama_resolution = the bubble (resolution's while\n"
     "# it is not here), stereo_resolution = the giant screen in 3D, window_resolution = the window. The\n"
     "# options menu's Resolucion sets the current mode's.\n"
-    "# The window up to 2.2 m wide; past 1.6 m it draws with fewer lines (as 1.6 / width, down to 648).\n"
-    "resolution = 1080\n"
-    "stereo_resolution = 918\n"
+    "resolution = 1404\n"
+    "stereo_resolution = 972\n"
     "window_resolution = 864\n"
-    "diorama_resolution = 1188\n"
+    "diorama_resolution = 918\n"
+    "# The window up to 2.2 m wide, always at window_resolution (only dynres and thermal_dynres lower it);\n"
+    "# window_res_by_size 1 = past 1.6 m it draws with fewer lines (as 1.6 / width, down to 648).\n"
+    "window_res_by_size = 0\n"
     "# mode = pantalla (a giant screen, in 3D with stereo = 1), maqueta (the world as a model in the room) or\n"
     "# ventana (a window).\n"
     "mode = ventana\n"
@@ -341,15 +365,15 @@ const char kDefaultSettings[] =
     "# grip put it, bubble_fade = the edge's fade in m; table_depth (cm) for the box; table_follow_yaw 1 =\n"
     "# the world turns with the game camera. Also in the options menu.\n"
     "shape = esfera\n"
-    "bubble_size = 3.00\n"
-    "bubble_span = 60\n"
-    "bubble_distance = 0.469\n"
-    "bubble_height = 0.238\n"
+    "bubble_size = 0.77\n"
+    "bubble_span = 70.5\n"
+    "bubble_distance = 0.379\n"
+    "bubble_height = 0.224\n"
     "bubble_x = 0.096\n"
     "bubble_yaw = -19.0\n"
     "bubble_fade = 0.05\n"
     "table_depth = 70\n"
-    "table_follow_yaw = 0\n"
+    "table_follow_yaw = 1\n"
     "# the model's panels: hud_width (m) and hud_pose (x, y, z in m, yaw in degrees: where a grip put the HUD);\n"
     "# bird_range = how far the birds fly around the bubble, in its radii.\n"
     "hud_width = 0.9\n"
@@ -365,18 +389,18 @@ const char kDefaultSettings[] =
     "# window_hud_on 1 = the HUD over the window (else on panels below and above it); window_lift = the\n"
     "# game camera raised in the window (m of the room, under 0 lowered; right grip held + the left stick).\n"
     "# The left grip alone + the left stick changes window_depth.\n"
-    "window_width = 0.45\n"
-    "window_distance = 0.654\n"
-    "window_height = -0.176\n"
+    "window_width = 0.48\n"
+    "window_distance = 0.641\n"
+    "window_height = -0.171\n"
     "window_x = -0.218\n"
     "window_yaw = 16.7\n"
-    "window_scale = 8\n"
+    "window_scale = 20\n"
     "window_lift = 0.078\n"
     "window_depth = 0.1\n"
     "window_popout_on = 1\n"
-    "window_popout = 0.1\n"
+    "window_popout = 1.3\n"
     "window_draw_distance = 200\n"
-    "window_hud_on = 0\n"
+    "window_hud_on = 1\n"
     "# the window's HUD where a grip on it put it: window_hud_pose (x, y, z in m in the window's space, yaw\n"
     "# in degrees) and window_hud_scale; grip + right stick click puts it back.\n"
     "window_hud_pose = 0,0,0,0\n"
@@ -396,21 +420,33 @@ const char kDefaultSettings[] =
     "# palm_draw_distance = the game's metres from Link within which the palms are drawn, always (they shrink\n"
     "# away at the edge); 0 = as far as the game draws them.\n"
     "palm_draw_distance = 30\n"
-    "# dynres 1 = the resolution follows the frame rate, after the vegetation (with vegetation_adaptive, only\n"
-    "# once that is at vegetation_min): one step down (a tenth of the\n"
-    "# mode's lines) when the game stays under dynres_low_fps for 3 s, one up when it holds\n"
-    "# dynres_high_fps for 10 s; never under dynres_min of the mode's resolution (0.5-1). The values are\n"
-    "# for 30 fps (doubled with the 60 fps mode). The resolutions above stay the top.\n"
+    "# dynres 1 = the resolution follows the frame rate (with the vegetation's, not after it): one step down\n"
+    "# (a tenth of the mode's lines) when the game stays under dynres_low_fps for dynres_down_s seconds (1-10;\n"
+    "# averages of 1 s), two at once under dynres_drop2_fps, one up when it holds dynres_high_fps for\n"
+    "# dynres_up_s seconds (3-60); never under dynres_min of the mode's resolution (0.5-1). The fps are for\n"
+    "# 30 fps (doubled with the 60 fps mode). The resolutions above stay the top.\n"
     "dynres = 1\n"
     "dynres_low_fps = 27\n"
     "dynres_high_fps = 29.5\n"
     "dynres_min = 0.7\n"
+    "dynres_down_s = 1\n"
+    "dynres_up_s = 10\n"
+    "dynres_drop2_fps = 20\n"
+    "# thermal_dynres 1 = the resolution follows the headset's heat too (with dynres on or off): one step down\n"
+    "# when the thermal headroom (a 10 s forecast; 1 = severe throttling) goes over thermal_headroom_high or\n"
+    "# the thermal status is moderate or worse, another every 20 s while it stays hot, never under thermal_min\n"
+    "# of the mode's resolution (0.5-1); one step up after 60 s under thermal_headroom_low. With dynres, the\n"
+    "# lower of the two is drawn.\n"
+    "thermal_dynres = 1\n"
+    "thermal_headroom_high = 0.85\n"
+    "thermal_headroom_low = 0.7\n"
+    "thermal_min = 0.6\n"
     "# cutscenes and dialogues in the bubble: talk_zoom_on 1 = it closes in on who talks (talk_zoom of\n"
     "# its span), talk_screen 1 = the game's 2D (the dialogue box) on a panel beside it. 1.1.8: cine_only 1 =\n"
     "# the real cutscenes (not the dialogues) show only the giant screen in 3D, with no model, window or\n"
     "# ambience, and back to the mode after them (a second later, so short chained ones do not flicker).\n"
     "talk_zoom_on = 1\n"
-    "talk_zoom = 0.6\n"
+    "talk_zoom = 0.7\n"
     "talk_screen = 1\n"
     "cine_only = 1\n"
     "# seethrough_on 1 = Link seen through what stands in front of him, a hole seethrough_radius m around him.\n"
@@ -427,14 +463,14 @@ const char kDefaultSettings[] =
     "# mode = pantalla: ambient 1 = the game's own seagulls, crabs, birds, wind lines and rain also\n"
     "# outside the screen, in the room, fading out ambient_range m from its edge.\n"
     "ambient = 1\n"
-    "ambient_range = 4.5\n"
+    "ambient_range = 3\n"
     "# mode = inmersivo: the world around the player, seen from the game's camera. immersive_link = Link's height\n"
     "# in m (0.3 to 1; grip + right stick), immersive_depth = the camera moved forward in m (left grip + left stick),\n"
     "# immersive_lift = raised in m (right grip + left stick), immersive_resolution = its lines.\n"
-    "immersive_link = 0.65\n"
+    "immersive_link = 0.30\n"
     "immersive_depth = 0\n"
     "immersive_lift = 0\n"
-    "immersive_resolution = 1080\n"
+    "immersive_resolution = 1512\n"
     "# ambient_flowers 1 = the flowers on the game's screen in the room, as its characters, each staying where it\n"
     "# first showed while it is on the screen.\n"
     "ambient_flowers = 0\n"
@@ -452,7 +488,7 @@ const char kDefaultSettings[] =
     "ambient_y = 0.394\n"
     "ambient_z = -0.244\n"
     "ambient_yaw = -26.3\n"
-    "ambient_scale = 1.05\n"
+    "ambient_scale = 0.81\n"
     "ambient_move = 1\n"
     "# ambient_anchor = world: anchored in the room around Link, not turning with the game camera; camera: as\n"
     "# the camera sees it (lined up with the screen's picture, moving with the camera).\n"
@@ -466,7 +502,10 @@ const char kDefaultSettings[] =
     "reprojection_refine = 0\n"
     "# reprojection_edges 1 = near things move rigidly over the background as the head moves (their edges no\n"
     "# longer stretched; only with reprojection_refine = 0); 0 = off (as 2.0); 2 = as 1, the edges tinted (tests).\n"
-    "reprojection_edges = 1\n";
+    "reprojection_edges = 1\n"
+    "# reprojection_grid 1 = the reprojection's grid as fine as the game's depth (no grid seen at lower\n"
+    "# resolutions); 0 = the fixed grid of 2.1.\n"
+    "reprojection_grid = 1\n";
 
 // The Rendimiento presets (perf_preset): the keys each sets when chosen, in xr.ini's form.
 const char* const kPresetNames[] = {"personal", "ahorro", "equilibrado", "maximo"};
@@ -538,6 +577,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "diorama_resolution")) s.dioramaResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
     else if (!strcmp(key, "stereo_resolution")) s.stereoResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
     else if (!strcmp(key, "window_resolution")) s.windowResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
+    else if (!strcmp(key, "window_res_by_size")) s.windowResBySize = on;
     else if (!strcmp(key, "cpu_low")) s.cpuLow = on;
     else if (!strcmp(key, "mode")) {
         s.diorama = !strcmp(v, "maqueta") || !strcmp(v, "diorama") || !strcmp(v, "table");
@@ -577,6 +617,13 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "dynres_low_fps")) s.dynresLowFps = clampf(f, 10.0f, 30.0f);
     else if (!strcmp(key, "dynres_high_fps")) s.dynresHighFps = clampf(f, 10.0f, 30.0f);
     else if (!strcmp(key, "dynres_min")) s.dynresMin = clampf(f, 0.5f, 1.0f);
+    else if (!strcmp(key, "dynres_down_s")) s.dynresDownS = clampf(f, 1.0f, 10.0f);
+    else if (!strcmp(key, "dynres_up_s")) s.dynresUpS = clampf(f, 3.0f, 60.0f);
+    else if (!strcmp(key, "dynres_drop2_fps")) s.dynresDrop2Fps = clampf(f, 5.0f, 30.0f);
+    else if (!strcmp(key, "thermal_dynres")) s.thermalDynres = on;
+    else if (!strcmp(key, "thermal_headroom_high")) s.thermalHeadroomHigh = clampf(f, 0.3f, 1.5f);
+    else if (!strcmp(key, "thermal_headroom_low")) s.thermalHeadroomLow = clampf(f, 0.1f, 1.4f);
+    else if (!strcmp(key, "thermal_min")) s.thermalMin = clampf(f, 0.5f, 1.0f);
     else if (!strcmp(key, "special_window")) s.specialWindow = on;
     else if (!strcmp(key, "special_zoom")) s.specialZoom = clampf(f, 0.1f, 1.0f);
     else if (!strcmp(key, "birds_free")) s.birdsFree = on;
@@ -620,6 +667,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "reprojection")) s.reprojection = !on ? 0 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_refine")) s.reprojectionRefine = !on ? 0 : f >= 3.0f ? 3 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_edges")) s.reprojectionEdges = !on ? 0 : f >= 2.0f ? 2 : 1;
+    else if (!strcmp(key, "reprojection_grid")) s.reprojectionGrid = on ? 1 : 0;
     else if (!strcmp(key, "window_hud_scale")) s.windowHudScale = clampf(f, 0.2f, 5.0f);
     else if (!strcmp(key, "window_hud_move")) s.windowHudMove = on;
     else if (!strcmp(key, "window_hud_pose")) {
@@ -674,6 +722,12 @@ int windowLines(int base, float width, int current) {
     if (down < current) return down;
     if (up > current) return up;
     return current;
+}
+
+// The window's lines (window_resolution `base`): all of them, or fewer as it grows with window_res_by_size
+// (windowLines); the immersive mode's always all
+int windowLinesOf(const Settings& s, int base, int current) {
+    return s.immersive || !s.windowResBySize ? base : windowLines(base, s.windowWidth, current);
 }
 
 // The resolution key of the mode in effect (the window, the giant screen in 3D, or the rest), and its lines
@@ -747,6 +801,7 @@ std::string settingValue(const Settings& s, const char* key) {
     // the options menu's Frecuencia: the current mode's (wq_xr_set)
     if (!strcmp(key, "mode_refresh")) return num(float(activeRefresh(s)));
     if (!strcmp(key, "cpu_low")) return flag(s.cpuLow);
+    if (!strcmp(key, "window_res_by_size")) return flag(s.windowResBySize);
     if (!strcmp(key, "resolution") || !strcmp(key, "stereo_resolution") || !strcmp(key, "window_resolution") ||
         !strcmp(key, "immersive_resolution") ||
         !strcmp(key, "diorama_resolution"))
@@ -772,6 +827,13 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "dynres_low_fps")) return num(s.dynresLowFps);
     if (!strcmp(key, "dynres_high_fps")) return num(s.dynresHighFps);
     if (!strcmp(key, "dynres_min")) return num(s.dynresMin);
+    if (!strcmp(key, "dynres_down_s")) return num(s.dynresDownS);
+    if (!strcmp(key, "dynres_up_s")) return num(s.dynresUpS);
+    if (!strcmp(key, "dynres_drop2_fps")) return num(s.dynresDrop2Fps);
+    if (!strcmp(key, "thermal_dynres")) return flag(s.thermalDynres);
+    if (!strcmp(key, "thermal_headroom_high")) return num(s.thermalHeadroomHigh);
+    if (!strcmp(key, "thermal_headroom_low")) return num(s.thermalHeadroomLow);
+    if (!strcmp(key, "thermal_min")) return num(s.thermalMin);
     if (!strcmp(key, "special_window")) return flag(s.specialWindow);
     if (!strcmp(key, "special_zoom")) return num(s.specialZoom);
     if (!strcmp(key, "birds_free")) return flag(s.birdsFree);
@@ -832,6 +894,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "reprojection")) return s.reprojection == 2 ? "2" : flag(s.reprojection > 0);
     if (!strcmp(key, "reprojection_refine")) return s.reprojectionRefine >= 2 ? std::to_string(s.reprojectionRefine) : flag(s.reprojectionRefine > 0);
     if (!strcmp(key, "reprojection_edges")) return s.reprojectionEdges == 2 ? "2" : flag(s.reprojectionEdges > 0);
+    if (!strcmp(key, "reprojection_grid")) return flag(s.reprojectionGrid > 0);
     return std::string();
 }
 
@@ -3730,7 +3793,8 @@ void resetPositions(void (*set)(const char*, const char*)) {
     set("distance", v);
     snprintf(v, sizeof v, "%g", defaults.screenYaw);
     set("screen_yaw", v);
-    set("screen_scale", "1");  // 1.1.8: the screen's world scale too
+    snprintf(v, sizeof v, "%g", defaults.screenScale);
+    set("screen_scale", v);  // 1.1.8: the screen's world scale too
 }
 void hostResetPosition() { resetPositions(hostSet); }
 void hostResetPanels() {
@@ -4356,7 +4420,7 @@ void runFrame() {
         setRefreshRate();
     }
     wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine,
-                   s.settings.reprojectionEdges);  // (only acts when it changes)
+                   s.settings.reprojectionEdges, s.settings.reprojectionGrid);  // (only acts when it changes)
     updatePerformance();
     pollGpuBusy();
     updateScreenStereo();
@@ -4952,12 +5016,13 @@ extern "C" int wq_xr_resolution(int* base) {
         s_windowLines.store(0);
         return lines;
     }
-    // the window: fewer lines as it grows (windowLines), from the lines it has now
+    // the window: all of window_resolution, or fewer as it grows (window_res_by_size), from the lines it
+    // has now; the dynamic resolution's steps come after (pc_vr_dynres.cpp), from these as the top
     static int last = 0;
-    const int now = st.immersive ? lines : windowLines(lines, st.windowWidth, s_windowLines.load());
+    const int now = windowLinesOf(st, lines, s_windowLines.load());
     if (now != last) {
-        xrlog("window: %.2f m wide (limit %.1f m): %d lines of window_resolution %d", st.windowWidth,
-              kWindowMaxWidth, now, lines);
+        xrlog("window: %.2f m wide (limit %.1f m): %d lines of window_resolution %d%s", st.windowWidth,
+              kWindowMaxWidth, now, lines, st.windowResBySize ? " (by its size)" : "");
         last = now;
     }
     s_windowLines.store(now);
@@ -5141,6 +5206,15 @@ extern "C" void wq_xr_table(WqXrTable* out) {
     out->dynresLowFps = st.dynresLowFps;
     out->dynresHighFps = std::max(st.dynresHighFps, std::min(st.dynresLowFps + 1.0f, 30.0f));
     out->dynresMin = st.dynresMin;
+    out->dynresDownS = st.dynresDownS;
+    out->dynresUpS = st.dynresUpS;
+    // two steps only under the low threshold
+    out->dynresDrop2Fps = std::min(st.dynresDrop2Fps, st.dynresLowFps);
+    out->thermalDynres = st.thermalDynres;
+    // the low threshold kept under the high one (a dead band of 0.05 at least)
+    out->thermalHeadroomHigh = st.thermalHeadroomHigh;
+    out->thermalHeadroomLow = std::min(st.thermalHeadroomLow, st.thermalHeadroomHigh - 0.05f);
+    out->thermalMin = st.thermalMin;
     out->windowDepthSpecial = st.windowDepthSpecial;
     out->windowPopoutSpecial = st.windowPopoutSpecial;
     out->windowFade = st.windowFade;
@@ -5176,7 +5250,7 @@ extern "C" bool wq_xr_start(void) {
     // frame twice. Later mode and 3D changes: pc_menu.cpp syncVrResolution.
     int lines = activeResolution(s.settings);
     if (s.settings.window) {
-        lines = s.settings.immersive ? lines : windowLines(lines, s.settings.windowWidth, 0);
+        lines = windowLinesOf(s.settings, lines, 0);
         s_windowLines.store(lines);
     }
     if (lines > 0 && getenv("COS_FB_SCALE") == nullptr) {

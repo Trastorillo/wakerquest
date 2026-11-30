@@ -719,7 +719,7 @@ void stepItem(const Item& it, int dir) {
     f = std::round(f / it.step) * it.step;
     f = f < it.min ? it.min : f > it.max ? it.max : f;
     char t[32];
-    snprintf(t, sizeof t, "%.3g", f);
+    snprintf(t, sizeof t, "%g", f);
     if (std::fabs(f) < 1e-4f) snprintf(t, sizeof t, "0");
     setValue(it, t);
 }

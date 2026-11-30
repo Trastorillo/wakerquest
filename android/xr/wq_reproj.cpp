@@ -48,7 +48,10 @@ uint64_t nowNs() {
     return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
 }
 
-constexpr int kGridX = 160, kGridY = 90;  // the grid's vertices per eye
+constexpr int kGridX = 160, kGridY = 90;  // the fixed grid's vertices per eye (reprojection_grid 0, as 2.1)
+// the fine grid (reprojection_grid 1): a vertex every kFineStep texels of the eye's depth (more for a depth over
+// kFineSpan texels on a side, so it stays about 300 x 300 at most), on their centres
+constexpr int kFineStep = 3, kFineSpan = 300;
 constexpr float kNear = 0.01f;            // m: nearer than this is clipped
 constexpr int kQueries = 4;               // GPU timer queries in flight
 constexpr float kWiden = 1.1f;            // mode 2: the drawn frustum's tangents widened by this about its middle
@@ -61,7 +64,25 @@ struct Imported {  // an Aurora depth buffer as a GL texture (and a framebuffer 
     GLuint fbo = 0;
 };
 
+struct GridShape {  // the grid's uniforms (WQR_GRID_GLSL), in each program that has it
+    GLint n = -1, fine = -1, t = -1, halfPx = -1;
+};
+
+// The grid's vertices per eye (both eyes the same): the fixed 160 x 90 (2.1's), or the fine one on the depth's
+// texel centres (WQR_GRID_GLSL's gridG): its outer ring, the picture's first and last pixel centres, and between them
+// the depth's texel centres t0, t0 + step, ... (columns from the left, rows from the bottom)
+struct GridDims {
+    bool fine = false;
+    int nx = 0, ny = 0;
+    int t0x = 0, t0y = 0, step = 0;
+    bool operator==(const GridDims& o) const {
+        return fine == o.fine && nx == o.nx && ny == o.ny && t0x == o.t0x && t0y == o.t0y && step == o.step;
+    }
+    bool operator!=(const GridDims& o) const { return !(*this == o); }
+};
+
 struct GridLocs {  // a grid program's uniforms (-1: the program has none such)
+    GridShape shape;
     GLint clip = -1, tan = -1, depthRect = -1, eye = -1, halfTexel = -1;
     GLint refine = -1, rayA = -1, rayM = -1;
     GLint window = -1, winPlane = -1, winO = -1, winM = -1, winHalf = -1;
@@ -96,6 +117,11 @@ struct State {
     GLuint outFbo = 0, depthRb = 0;
     GLuint prog = 0, vao = 0, ibo = 0;
     GLsizei indexCount = 0;
+    GLenum indexType = GL_UNSIGNED_SHORT;
+    // reprojection_grid (1 by default, as xr.ini's): 0 the fixed 160 x 90 grid (as 2.1), 1 the fine one on the
+    // depth's texel centres; `grid` the one the index buffer holds (nx 0: none yet)
+    int gridMode = 1;
+    GridDims grid;
     GridLocs base;  // the grid's program (kVs, kFs)
     int refine = 0;  // reprojection_refine (0 by default, as xr.ini's): 0 off, 1 on, 2 the unconverged in magenta,
                      // 3 the depth shown over the colour
@@ -106,7 +132,9 @@ struct State {
     GridLocs edge;  // the two layers' program
     GLint uPass = -1, uEdges = -1;
     GLint uCellTan = -1, uCellDepthRect = -1, uCellEye = -1, uCellHalfTexel = -1, uCellWindow = -1, uCellWinPlane = -1;
+    GridShape cellShape;
     GLuint cellsTex = 0, cellsFbo = 0;  // the cells' depth range and farthest texel, both eyes
+    int cellsW = 0, cellsH = 0;         // its size: both eyes' (nx - 1) x (ny - 1)
     bool edgeFailed = false;            // the two layers' programs could not be made: the grid alone
     bool cellsDirty = true;             // a new capture (or new cells): the cells to be found again
     GLuint cellQueries[kQueries] = {};  // the cells' pass timed apart (its own framebuffer)
@@ -205,6 +233,46 @@ GLuint compile(GLenum type, const char* src) {
     return sh;
 }
 
+// The grid's vertices (kVs, kCellFs, kEdgeVs; after their u_depthRect): where vertex v (column, row; row 0 at the
+// picture's bottom) is in its eye's picture, g (0..1, past it on the outer ring).
+//  - u_gridFine 0 (reprojection_grid 0): 2.1's 160 x 90, spread evenly from -kOver to 1 + kOver, its outer ring
+//    moved to ringOver when `ring` (kEdgeVs's and kCellFs's kOverEdge).
+//  - u_gridFine 1: the outer ring at ringOver; then the picture's first and last pixel centres (a cell between them
+//    and the ring has the edge pixel's colour alone); between those, the depth's texel centres t0, t0 + step, ...
+//    (u_gridT). A vertex there reads the depth texel it is on (no half texel off, nor a beat against the grid), and
+//    lands on a corner of the colour's pixels (the depth is half the colour's size): not moving, each pixel's
+//    colour is sampled at its own texel's centre (the triangles' uv are exact there, not rounded to the
+//    rasterizer's sub-pixel steps).
+#define WQR_GRID_GLSL                                                                                              \
+    R"(
+uniform ivec2 u_gridN;   // vertices per eye: columns, rows
+uniform int u_gridFine;  // 0: 2.1's fixed grid; 1: the fine one
+uniform ivec3 u_gridT;   // the fine grid's first depth texel column and row, and its step (texels)
+uniform vec2 u_halfPx;   // half a colour pixel of the eye (x, y), in [0, 1] of the eye
+float fineAxis(int v, int n, float ringOver, int t0, float dEye, float halfPx) {
+    if (v <= 0) return -ringOver;
+    if (v >= n - 1) return 1.0 + ringOver;
+    if (v == 1) return halfPx;
+    if (v == n - 2) return 1.0 - halfPx;
+    return (float(t0 + (v - 2) * u_gridT.z) + 0.5) / dEye;
+}
+vec2 gridG(ivec2 v, float ringOver, bool ring) {
+    if (u_gridFine == 0) {
+        vec2 cell = vec2(1.0 / float(160 - 1), 1.0 / float(90 - 1)) * (1.0 + 2.0 * 0.02);
+        vec2 g = vec2(float(v.x), float(v.y)) * cell - 0.02;
+        if (ring) {
+            if (v.x == 0) g.x = -ringOver;
+            else if (v.x == 160 - 1) g.x = 1.0 + ringOver;
+            if (v.y == 0) g.y = -ringOver;
+            else if (v.y == 90 - 1) g.y = 1.0 + ringOver;
+        }
+        return g;
+    }
+    return vec2(fineAxis(v.x, u_gridN.x, ringOver, u_gridT.x, u_depthRect.y, u_halfPx.x),
+                fineAxis(v.y, u_gridN.y, ringOver, u_gridT.y, u_depthRect.z, u_halfPx.y));
+}
+)"
+
 // The grid: each vertex (gl_VertexID: column i, row j; v 0 at the picture's bottom) reads its eye's depth texel,
 // makes the point in the drawn eye's space as (tanX, tanY, -1, 1 / distance) and takes it through u_clip. The
 // colour is sampled where the vertex was in the picture (both eyes side by side in u_color; clamped half a texel
@@ -224,11 +292,12 @@ uniform highp sampler2D u_color;
 uniform int u_window;
 uniform vec4 u_winPlane;    // n, c
 uniform int u_refine;       // > 0: the cells around a depth edge marked for the fragment shader's refinement
-const int kGridX = 160;  // as wq_reproj.cpp's kGridX, kGridY
+const int kGridX = 160;  // as wq_reproj.cpp's kGridX, kGridY (the fixed grid)
 const int kGridY = 90;
 // the grid reaches kOver past the picture on every side (its first and last rows and columns), the edge's depth and
 // colour stretched out there, so a moved eye sees no empty strip at the picture's border
 const float kOver = 0.02;
+)" WQR_GRID_GLSL R"(
 out vec2 v_uv;
 out vec2 v_g;  // the vertex's place in its eye's picture (0..1, v 0 at the bottom): the refinement's first guess
 // the cell this vertex closes (its lower left: the grid's indices make it the provoking vertex of both its
@@ -241,10 +310,9 @@ float fetchInv(vec2 gc) {  // 1 / distance at gc of this eye, as Aurora drew it 
     return (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
 }
 void main() {
-    int i = gl_VertexID % kGridX;
-    int j = gl_VertexID / kGridX;
-    vec2 cell = vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver);
-    vec2 g = vec2(float(i), float(j)) * cell - kOver;
+    int i = gl_VertexID % u_gridN.x;
+    int j = gl_VertexID / u_gridN.x;
+    vec2 g = gridG(ivec2(i, j), kOver, false);
     vec2 gc = clamp(g, 0.0, 1.0);
     vec3 dir = vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0);
     // 1 / distance (metres); 0: nothing drawn, infinitely far (a direction: only turned)
@@ -263,6 +331,9 @@ void main() {
     // left out here, it only marks a few more cells at the frame)
     v_refineCell = 0;
     if (u_refine > 0 && i > 0 && j > 0) {
+        // the cell's size (the fixed grid's, even; the fine grid's from its lower left vertex)
+        vec2 cell = u_gridFine == 0 ? vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver)
+                                    : g - gridG(ivec2(i - 1, j - 1), kOver, false);
         float lo = 1e30, hi = 0.0;
         for (int y = 0; y < 4; y++)
             for (int x = 0; x < 4; x++) {
@@ -450,23 +521,12 @@ uniform float u_eye;
 uniform float u_halfTexel;
 uniform int u_window;
 uniform vec4 u_winPlane;
-const int kGridX = 160;  // as wq_reproj.cpp's kGridX, kGridY
-const int kGridY = 90;
-const float kOver = 0.02;      // as kEdgeVs's
-const float kOverEdge = 0.05;
-// the cell (column ci, row cj of this eye's (kGridX - 1) x (kGridY - 1); its lower left vertex (ci, cj)): its nearest
-// and farthest 1 / distance (as float bits), its farthest texel (x | y << 16, in the eye's depth half) and whether
-// it is an edge
+const float kOverEdge = 0.05;  // as kEdgeVs's
+)" WQR_GRID_GLSL R"(
+// the cell (column ci, row cj of this eye's (u_gridN.x - 1) x (u_gridN.y - 1); its lower left vertex (ci, cj)): its
+// nearest and farthest 1 / distance (as float bits), its farthest texel (x | y << 16, in the eye's depth half) and
+// whether it is an edge
 layout(location = 0) out uvec4 o_cell;
-vec2 gridG(ivec2 v) {  // as kEdgeVs's
-    vec2 cell = vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver);
-    vec2 g = vec2(v) * cell - kOver;
-    if (v.x == 0) g.x = -kOverEdge;
-    else if (v.x == kGridX - 1) g.x = 1.0 + kOverEdge;
-    if (v.y == 0) g.y = -kOverEdge;
-    else if (v.y == kGridY - 1) g.y = 1.0 + kOverEdge;
-    return g;
-}
 float sampleInv(ivec2 p) {  // 1 / distance at texel p of this eye, the window's plane rule as kVs's
     vec4 t = texelFetch(u_depth, ivec2(int(u_depthRect.x) + p.x, p.y), 0);
     float inv = (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
@@ -481,19 +541,25 @@ float sampleInv(ivec2 p) {  // 1 / distance at texel p of this eye, the window's
 }
 bool clearly(float a, float b) { return a - b > 0.07 && a - b > 0.05 * a; }  // a clearly over b
 void main() {
-    ivec2 c = ivec2(gl_FragCoord.xy) - ivec2(int(u_eye) * (kGridX - 1), 0);
-    vec2 g0 = clamp(gridG(c), 0.0, 1.0);
-    vec2 g1 = clamp(gridG(c + 1), 0.0, 1.0);
+    ivec2 c = ivec2(gl_FragCoord.xy) - ivec2(int(u_eye) * (u_gridN.x - 1), 0);
+    vec2 g0 = clamp(gridG(c, kOverEdge, true), 0.0, 1.0);
+    vec2 g1 = clamp(gridG(c + 1, kOverEdge, true), 0.0, 1.0);
     ivec2 last = ivec2(int(u_depthRect.y) - 1, int(u_depthRect.z) - 1);
     // the texels the cell's corner vertices read (kEdgeVs's fetchInv), row 0 the picture's top
     ivec2 a = clamp(ivec2(int(g0.x * u_depthRect.y), int((1.0 - g1.y) * u_depthRect.z)), ivec2(0), last);
     ivec2 b = clamp(ivec2(int(g1.x * u_depthRect.y), int((1.0 - g0.y) * u_depthRect.z)), ivec2(0), last);
+    // the samples: 5 x 5 spread over the cell (the fixed grid's, as 2.1); the fine grid's cells are a few texels
+    // (its step, 3): every texel of the cell, corners included, up to 5 a side (n + 1 a side, n the spans' steps)
+    ivec2 n = u_gridFine == 0 ? ivec2(4) : clamp(b - a, ivec2(0), ivec2(4));
+    ivec2 nd = max(n, ivec2(1));
     float s[25];
     float lo = 1e30, hi = 0.0;
     ivec2 far = a;
-    for (int ky = 0; ky < 5; ky++)
+    for (int ky = 0; ky < 5; ky++) {
+        if (ky > n.y) break;
         for (int kx = 0; kx < 5; kx++) {
-            ivec2 p = a + (ivec2(kx, ky) * (b - a)) / 4;
+            if (kx > n.x) break;
+            ivec2 p = a + (ivec2(kx, ky) * (b - a)) / nd;
             float inv = sampleInv(p);
             s[ky * 5 + kx] = inv;
             if (inv < lo) {
@@ -502,18 +568,25 @@ void main() {
             }
             hi = max(hi, inv);
         }
+    }
     uint edge = 0u;
     if (clearly(hi, lo)) {
-        // not one plane: a sample off the corners' bilinear mix (at its own place between them)
+        // not one plane: a sample off the corners' bilinear mix (at its own place between them). The thresholds are
+        // in 1 / distance, not per texel: a plane is predicted exactly whatever the cell's size, and a jump of the
+        // depth is one in a small cell as in a large one (the fine grid's cells only have less curvature in them)
         vec2 span = vec2(max(b - a, ivec2(1)));
-        for (int ky = 0; ky < 5; ky++)
+        float c00 = s[0], c10 = s[n.x], c01 = s[n.y * 5], c11 = s[n.y * 5 + n.x];
+        for (int ky = 0; ky < 5; ky++) {
+            if (ky > n.y) break;
             for (int kx = 0; kx < 5; kx++) {
-                vec2 f = vec2((ivec2(kx, ky) * (b - a)) / 4) / span;
-                float p = mix(mix(s[0], s[4], f.x), mix(s[20], s[24], f.x), f.y);
+                if (kx > n.x) break;
+                vec2 f = vec2((ivec2(kx, ky) * (b - a)) / nd) / span;
+                float p = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
                 float v = s[ky * 5 + kx];
                 float d = abs(v - p);
                 if (d > 0.07 && d > 0.05 * max(v, p)) edge = 1u;
             }
+        }
     }
     o_cell = uvec4(floatBitsToUint(lo), floatBitsToUint(hi), uint(far.x) | (uint(far.y) << 16), edge);
 }
@@ -534,10 +607,8 @@ uniform highp usampler2D u_cells;  // kCellFs's: both eyes' cells side by side
 uniform int u_window;
 uniform vec4 u_winPlane;
 uniform int u_pass;         // 0 the near layer, 1 the far layer
-const int kGridX = 160;
-const int kGridY = 90;
-const float kOver = 0.02;      // as kVs's: the vertices where kVs has them
-const float kOverEdge = 0.05;  // but the outer ring, pushed out to here
+const float kOverEdge = 0.05;  // the vertices where kVs has them, but the outer ring, pushed out to here
+)" WQR_GRID_GLSL R"(
 out vec2 v_uv;      // as kVs's: the grid's own colour uv
 out vec2 v_g;       // as kVs's
 out float v_invN;   // the near layer's 1 / distance
@@ -549,15 +620,6 @@ out vec2 v_bgG;     // v_gF * v_bg (v_bgG / v_bg: the touching vertices' far pla
 // the cell this vertex closes (its lower left: the provoking vertex, as kVs's): its nearest 1 / distance when an
 // edge (else -1), its farthest, and where its farthest texel is
 flat out vec4 v_cell;
-vec2 gridG(ivec2 v) {
-    vec2 cell = vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver);
-    vec2 g = vec2(float(v.x), float(v.y)) * cell - kOver;
-    if (v.x == 0) g.x = -kOverEdge;
-    else if (v.x == kGridX - 1) g.x = 1.0 + kOverEdge;
-    if (v.y == 0) g.y = -kOverEdge;
-    else if (v.y == kGridY - 1) g.y = 1.0 + kOverEdge;
-    return g;
-}
 float fetchInv(vec2 gc) {
     ivec2 q = ivec2(int(u_depthRect.x) + clamp(int(gc.x * u_depthRect.y), 0, int(u_depthRect.y) - 1),
                     clamp(int((1.0 - gc.y) * u_depthRect.z), 0, int(u_depthRect.z) - 1));
@@ -569,8 +631,8 @@ vec2 texelG(uint t) {
     return vec2((float(t & 0xffffu) + 0.5) / u_depthRect.y, 1.0 - (float(t >> 16) + 0.5) / u_depthRect.z);
 }
 void main() {
-    ivec2 v = ivec2(gl_VertexID % kGridX, gl_VertexID / kGridX);
-    vec2 g = gridG(v);
+    ivec2 v = ivec2(gl_VertexID % u_gridN.x, gl_VertexID / u_gridN.x);
+    vec2 g = gridG(v, kOverEdge, true);
     vec2 gc = clamp(g, 0.0, 1.0);
     vec3 dir = vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0);
     float inv = fetchInv(gc);
@@ -583,9 +645,9 @@ void main() {
     float lo = 1e30, hi = 0.0;
     vec2 farG = gc;
     bool touch = false;
-    int col0 = int(u_eye) * (kGridX - 1);
+    int col0 = int(u_eye) * (u_gridN.x - 1);
     for (int k = 0; k < 4; k++) {
-        ivec2 c = ivec2(clamp(v.x - 1 + (k & 1), 0, kGridX - 2), clamp(v.y - 1 + (k >> 1), 0, kGridY - 2));
+        ivec2 c = ivec2(clamp(v.x - 1 + (k & 1), 0, u_gridN.x - 2), clamp(v.y - 1 + (k >> 1), 0, u_gridN.y - 2));
         uvec4 s = texelFetch(u_cells, ivec2(col0 + c.x, c.y), 0);
         float clo = uintBitsToFloat(s.x), chi = uintBitsToFloat(s.y);
         bool ce = s.w != 0u;
@@ -725,10 +787,23 @@ GLuint link(const char* vs, const char* fs, const char* what) {
     return prog;
 }
 
+GridShape gridShape(GLuint prog) {
+    GridShape s;
+    s.n = glGetUniformLocation(prog, "u_gridN");
+    s.fine = glGetUniformLocation(prog, "u_gridFine");
+    s.t = glGetUniformLocation(prog, "u_gridT");
+    s.halfPx = glGetUniformLocation(prog, "u_halfPx");
+    return s;
+}
+
+// the grid's uniforms (g.grid's), into the program in use
+void setGridShape(const GridShape& s);
+
 // a grid program's samplers (colour 0, depth 1) and uniforms; it is left in use
 GridLocs gridLocs(GLuint prog) {
     GridLocs l;
     glUseProgram(prog);
+    l.shape = gridShape(prog);
     glUniform1i(glGetUniformLocation(prog, "u_color"), 0);
     glUniform1i(glGetUniformLocation(prog, "u_depth"), 1);
     l.clip = glGetUniformLocation(prog, "u_clip");
@@ -751,26 +826,83 @@ bool initProgram() {
     g.prog = link(kVs, kFs, "program");
     if (!g.prog) return false;
     g.base = gridLocs(g.prog);
-    // the grid's triangles (made once): two per cell, 16-bit indices
-    std::vector<uint16_t> idx;
-    idx.reserve(size_t(kGridX - 1) * (kGridY - 1) * 6);
-    for (int j = 0; j + 1 < kGridY; j++)
-        for (int i = 0; i + 1 < kGridX; i++) {
-            const uint16_t a = uint16_t(j * kGridX + i), b = uint16_t(a + 1), c = uint16_t(a + kGridX), d = uint16_t(c + 1);
-            // both triangles end on d (the cell's upper right): GLES's provoking vertex (the last) is then the same
-            // for both, the vertex whose flat v_refineCell describes this cell (its lower left)
-            idx.insert(idx.end(), {a, b, d, c, a, d});
-        }
-    g.indexCount = GLsizei(idx.size());
+    // the grid's triangles: made for its size by ensureGrid (the vertices have no attributes: gl_VertexID)
     glGenVertexArrays(1, &g.vao);
-    glBindVertexArray(g.vao);
     glGenBuffers(1, &g.ibo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
-    glBindVertexArray(0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    g.grid = GridDims{};
     if (g.timer) glGenQueries(kQueries, g.queries);
     return true;
+}
+
+// The grid for an eye's depth of dw x dh texels (reprojection_grid: g.gridMode)
+GridDims gridFor(int dw, int dh) {
+    GridDims d;
+    if (g.gridMode == 0 || dw < 1 || dh < 1) {
+        d.nx = kGridX;
+        d.ny = kGridY;
+        return d;
+    }
+    d.fine = true;
+    d.step = std::max(kFineStep, (std::max(dw, dh) + kFineSpan - 1) / kFineSpan);
+    // the inner vertices on the texel centres t0, t0 + step, ... up to the last texel, the leftover split on
+    // both sides
+    d.t0x = ((dw - 1) % d.step) / 2;
+    d.t0y = ((dh - 1) % d.step) / 2;
+    // + the outer ring and the first and last pixel centres, each side
+    d.nx = (dw - 1 - d.t0x) / d.step + 1 + 4;
+    d.ny = (dh - 1 - d.t0y) / d.step + 1 + 4;
+    return d;
+}
+
+// The index buffer for grid d (when it is not the one there): two triangles per cell, 16-bit indices while they
+// fit (the fixed grid's, as 2.1), else 32-bit. Both triangles end on the cell's upper right: GLES's provoking
+// vertex (the last) is then the same for both, the vertex whose flat v_refineCell / v_cell describes this cell
+// (its lower left).
+void ensureGrid(const GridDims& d) {
+    if (d == g.grid) return;
+    const size_t cells = size_t(d.nx - 1) * size_t(d.ny - 1);
+    const bool wide = size_t(d.nx) * size_t(d.ny) > 65536;
+    glBindVertexArray(g.vao);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);
+    if (!wide) {
+        std::vector<uint16_t> idx;
+        idx.reserve(cells * 6);
+        for (int j = 0; j + 1 < d.ny; j++)
+            for (int i = 0; i + 1 < d.nx; i++) {
+                const uint16_t a = uint16_t(j * d.nx + i), b = uint16_t(a + 1), c = uint16_t(a + d.nx), e = uint16_t(c + 1);
+                idx.insert(idx.end(), {a, b, e, c, a, e});
+            }
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint16_t)), idx.data(), GL_STATIC_DRAW);
+        g.indexType = GL_UNSIGNED_SHORT;
+    } else {
+        std::vector<uint32_t> idx;
+        idx.reserve(cells * 6);
+        for (int j = 0; j + 1 < d.ny; j++)
+            for (int i = 0; i + 1 < d.nx; i++) {
+                const uint32_t a = uint32_t(j * d.nx + i), b = a + 1, c = a + uint32_t(d.nx), e = c + 1;
+                idx.insert(idx.end(), {a, b, e, c, a, e});
+            }
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(uint32_t)), idx.data(), GL_STATIC_DRAW);
+        g.indexType = GL_UNSIGNED_INT;
+    }
+    glBindVertexArray(0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    g.indexCount = GLsizei(cells * 6);
+    g.grid = d;
+    g.cellsDirty = true;  // the edges' cells are the grid's
+    if (d.fine)
+        rlog("grid: fine, %d x %d vertices an eye (a vertex every %d depth texels, on their centres; depth %u x %u an "
+             "eye), %zu triangles an eye, %s indices",
+             d.nx, d.ny, d.step, g.depthW / 2, g.depthH, cells * 2, wide ? "32-bit" : "16-bit");
+    else
+        rlog("grid: fixed, %d x %d vertices an eye (as 2.1), %zu triangles an eye", d.nx, d.ny, cells * 2);
+}
+
+void setGridShape(const GridShape& s) {
+    glUniform2i(s.n, g.grid.nx, g.grid.ny);
+    glUniform1i(s.fine, g.grid.fine ? 1 : 0);
+    glUniform3i(s.t, g.grid.t0x, g.grid.t0y, std::max(g.grid.step, 1));
+    glUniform2f(s.halfPx, 0.5f / float(g.eyeW), 0.5f / float(g.eyeH));
 }
 
 void dropEdges() {
@@ -779,6 +911,7 @@ void dropEdges() {
     if (g.progEdge) glDeleteProgram(g.progEdge);
     if (g.progCells) glDeleteProgram(g.progCells);
     g.cellsFbo = g.cellsTex = g.progEdge = g.progCells = 0;
+    g.cellsW = g.cellsH = 0;
     if (g.timer && g.cellQueries[0]) glDeleteQueries(kQueries, g.cellQueries);
     for (GLuint& q : g.cellQueries) q = 0;
     for (bool& b : g.cellQueryBusy) b = false;
@@ -807,27 +940,39 @@ bool initEdges() {
     g.uCellHalfTexel = glGetUniformLocation(g.progCells, "u_halfTexel");
     g.uCellWindow = glGetUniformLocation(g.progCells, "u_window");
     g.uCellWinPlane = glGetUniformLocation(g.progCells, "u_winPlane");
+    g.cellShape = gridShape(g.progCells);
     g.edge = gridLocs(g.progEdge);
     glUniform1i(glGetUniformLocation(g.progEdge, "u_cells"), 2);
     g.uPass = glGetUniformLocation(g.progEdge, "u_pass");
     g.uEdges = glGetUniformLocation(g.progEdge, "u_edges");
-    // the cells: both eyes' (kGridX - 1) x (kGridY - 1) side by side; 1 / distance as float bits (RGBA32UI is
-    // colour-renderable in GLES 3.0, a float target is not)
-    g.cellsTex = makeTexture(GL_RGBA32UI, 2 * (kGridX - 1), kGridY - 1, GL_NEAREST);
+    // the cells' target: made for the grid's size by ensureCells
     glGenFramebuffers(1, &g.cellsFbo);
+    if (g.timer) glGenQueries(kQueries, g.cellQueries);
+    g.cellsDirty = true;
+    rlog("the edges' programs made");
+    return true;
+}
+
+// The cells' target for the grid's size (g.grid): both eyes' (nx - 1) x (ny - 1) side by side; 1 / distance as
+// float bits (RGBA32UI is colour-renderable in GLES 3.0, a float target is not). False: the grid alone from then on.
+bool ensureCells() {
+    const int w = 2 * (g.grid.nx - 1), h = g.grid.ny - 1;
+    if (g.cellsTex && w == g.cellsW && h == g.cellsH) return true;
+    if (g.cellsTex) glDeleteTextures(1, &g.cellsTex);
+    g.cellsTex = makeTexture(GL_RGBA32UI, uint32_t(w), uint32_t(h), GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, g.cellsFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.cellsTex, 0);
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
-        rlog("the edges' cells are not a complete framebuffer (0x%x): the grid alone", status);
+        rlog("the edges' cells (%d x %d) are not a complete framebuffer (0x%x): the grid alone", w, h, status);
         dropEdges();
         g.edgeFailed = true;
         return false;
     }
-    if (g.timer) glGenQueries(kQueries, g.cellQueries);
+    g.cellsW = w;
+    g.cellsH = h;
     g.cellsDirty = true;
-    rlog("the edges' programs made");
     return true;
 }
 
@@ -867,6 +1012,8 @@ void freeAll() {
     for (GLuint& q : g.queries) q = 0;
     for (bool& b : g.queryBusy) b = false;
     g.colorFbo = g.depthFbo = g.outFbo = g.colorTex = g.depthTex = g.depthRb = g.ibo = g.vao = g.prog = 0;
+    g.grid = GridDims{};
+    g.indexCount = 0;
     g.eyeW = g.eyeH = g.depthW = g.depthH = 0;
     g.valid = g.pendingColor = g.pendingDepth = false;
 }
@@ -1006,11 +1153,13 @@ void maybeLog() {
     g.logAt = now;
     // edges: as drawn (0 while refine is on or the edges' programs failed)
     const int edges = g.refine == 0 && !g.edgeFailed ? g.edges : 0;
+    char gridText[64];
+    snprintf(gridText, sizeof gridText, "%s grid %dx%d", g.grid.fine ? "fine" : "fixed", g.grid.nx, g.grid.ny);
     if (g.gpuSamples > 0) {
         const double grid = double(g.gpuNs) / 1e6 / g.gpuSamples;
-        rlog("mode %d (refine %d, edges %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), "
-             "%u Aurora frames captured; GPU %.2f ms a pass, CPU %.2f ms",
-             g.mode, g.refine, edges, g.drawn, secs, g.fallbacks, g.captures, grid,
+        rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
+             "frame shown), %u Aurora frames captured; GPU %.2f ms a pass, CPU %.2f ms",
+             g.mode, g.refine, edges, gridText, g.drawn, secs, g.fallbacks, g.captures, grid,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
         // the edges' cells, once per captured frame: their time each, and spread over the headset frames
         if (edges > 0 && g.cellGpuSamples > 0 && g.drawn > 0) {
@@ -1021,9 +1170,9 @@ void maybeLog() {
                  grid, cells, g.cellRuns, perFrame, grid + perFrame);
         }
     } else {
-        rlog("mode %d (refine %d, edges %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), "
-             "%u Aurora frames captured; CPU %.2f ms a pass (no GPU timer)",
-             g.mode, g.refine, edges, g.drawn, secs, g.fallbacks, g.captures,
+        rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
+             "frame shown), %u Aurora frames captured; CPU %.2f ms a pass (no GPU timer)",
+             g.mode, g.refine, edges, gridText, g.drawn, secs, g.fallbacks, g.captures,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
     }
     g.gpuNs = g.cpuNs = g.cellGpuNs = 0;
@@ -1041,8 +1190,14 @@ void init(const Egl& egl) {
 
 int mode() { return g.mode; }
 
-void configure(XrSession session, int m, int refine, int edges) {
+void configure(XrSession session, int m, int refine, int edges, int grid) {
     (void)session;
+    grid = std::clamp(grid, 0, 1);
+    if (grid != g.gridMode) {
+        g.gridMode = grid;  // (the index buffer follows at the next pass: ensureGrid)
+        if (m > 0)
+            rlog("grid %s", grid == 0 ? "fixed (160 x 90, as 2.1)" : "fine (on the depth's texel centres)");
+    }
     refine = std::clamp(refine, 0, 3);
     if (refine != g.refine) {
         g.refine = refine;
@@ -1196,8 +1351,10 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         fail("the program");
         return false;
     }
+    // the grid for this capture's depth (its size follows the resolution, dynres's steps included)
+    ensureGrid(gridFor(int(g.depthW / 2), int(g.depthH)));
     // the depth edges in two layers (reprojection_edges; not with the refinement, which keeps the grid alone)
-    const bool edges = g.edges > 0 && g.refine == 0 && !g.edgeFailed && (g.progEdge || initEdges());
+    const bool edges = g.edges > 0 && g.refine == 0 && !g.edgeFailed && (g.progEdge || initEdges()) && ensureCells();
     if (!ensureOutput(session, 2 * g.eyeW, g.eyeH, srgb)) {
         fail("the swapchain");
         return false;
@@ -1326,11 +1483,12 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         glUniform4f(g.uCellTan, tl, tr, td, tu);
         glUniform1f(g.uCellHalfTexel, 0.5f / float(g.eyeW));
         glUniform1i(g.uCellWindow, g.capWindow ? 1 : 0);
+        setGridShape(g.cellShape);
         for (int eye = 0; eye < 2; eye++) {
             glUniform4f(g.uCellDepthRect, float(eye * dEyeW), float(dEyeW), float(g.depthH), 1.0f / AURORA_XR_DEPTH_REF);
             glUniform1f(g.uCellEye, float(eye));
             if (g.capWindow) glUniform4fv(g.uCellWinPlane, 1, eu[eye].winPlane);
-            glViewport(eye * (kGridX - 1), 0, kGridX - 1, kGridY - 1);
+            glViewport(eye * (g.grid.nx - 1), 0, g.grid.nx - 1, g.grid.ny - 1);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
         if (cellQuery >= 0) {
@@ -1370,6 +1528,7 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g.colorTex);
     const GridLocs& L = edges ? g.edge : g.base;
+    setGridShape(L.shape);
     for (int eye = 0; eye < 2; eye++) {
         const EyeUniforms& u = eu[eye];
         glUniformMatrix4fv(L.clip, 1, GL_FALSE, u.clip);
@@ -1391,16 +1550,16 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         }
         glViewport(GLint(eye * g.eyeW), 0, GLsizei(g.eyeW), GLsizei(g.eyeH));
         if (!edges) {
-            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            glDrawElements(GL_TRIANGLES, g.indexCount, g.indexType, nullptr);
         } else {
             // the near layer in the depth range's front half, then the far layer in its back half: the near always
             // wins where it is, the far fills where it is not (its hidden fragments rejected before shading)
             glUniform1i(g.uPass, 0);
             glDepthRangef(0.0f, 0.5f);
-            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            glDrawElements(GL_TRIANGLES, g.indexCount, g.indexType, nullptr);
             glUniform1i(g.uPass, 1);
             glDepthRangef(0.5f, 1.0f);
-            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            glDrawElements(GL_TRIANGLES, g.indexCount, g.indexType, nullptr);
         }
         views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
         views[eye].pose = u.outPose;
