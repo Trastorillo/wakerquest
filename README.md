@@ -19,6 +19,15 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.1
+
+- **Reproyección, bordes corregidos (en parte):** los objetos cercanos ya no se estiran como una lámina de goma
+  al levantarte de golpe o mover la cabeza a los lados: las siluetas cercanas se mueven enteras y el hueco que
+  destapan se rellena con el fondo. Con la cabeza quieta la imagen es igual que en la 2.0. No es perfecto: el
+  contorno sigue la resolución de la profundidad (algo escalonado) y los huecos grandes se rellenan con fondo
+  estirado. Cuesta algo más de GPU que la 2.0 (más de 1 ms por refresco en las pruebas); si notas tirones,
+  `reprojection_edges = 0` en `xr.ini` vuelve a la 2.0 (`2` = diagnóstico, tiñe los bordes detectados).
+
 ### Novedades de la 2.0
 
 - **Más fluido en Ventana, Maqueta e Inmersivo (reproyección):** el juego se pinta a 30 fps, pero ahora la
@@ -286,6 +295,13 @@ it off with *Reprojection* in the Performance tab or `reprojection = 0` in `xr.i
 [GalaxyQuest](https://github.com/bigmak94/GalaxyQuest). Also: the window's frame stays put, an easier Cyclos fight
 in the tornado (arrows home in on him and he is easier to hit, only in that fight), and the sound stops when the
 app is closed.
+
+New in 2.1: near objects no longer stretch like a rubber sheet when you stand up quickly or move your head
+sideways with reprojection on: near outlines move as a whole and the gap they uncover is filled with the
+background. With your head still, the picture is the same as 2.0's. It is not perfect: outlines follow the
+depth's resolution (a bit stepped) and big gaps are filled with stretched background. It costs a little more
+GPU than 2.0 (over 1 ms a refresh in our tests); if you notice stutter, `reprojection_edges = 0` in `xr.ini`
+goes back to 2.0 (`2` = diagnostics, tints the detected edges).
 
 New in 1.6.1: the eye switch is whole and centred (the disc's texture is a quarter of the eye, mirrored by the game).
 

@@ -61,6 +61,12 @@ struct Imported {  // an Aurora depth buffer as a GL texture (and a framebuffer 
     GLuint fbo = 0;
 };
 
+struct GridLocs {  // a grid program's uniforms (-1: the program has none such)
+    GLint clip = -1, tan = -1, depthRect = -1, eye = -1, halfTexel = -1;
+    GLint refine = -1, rayA = -1, rayM = -1;
+    GLint window = -1, winPlane = -1, winO = -1, winM = -1, winHalf = -1;
+};
+
 struct State {
     Egl egl{};
     bool ready = false;
@@ -90,11 +96,24 @@ struct State {
     GLuint outFbo = 0, depthRb = 0;
     GLuint prog = 0, vao = 0, ibo = 0;
     GLsizei indexCount = 0;
-    GLint uClip = -1, uTan = -1, uDepthRect = -1, uEye = -1, uHalfTexel = -1;
-    GLint uRefine = -1, uRayA = -1, uRayM = -1;
-    GLint uWindow = -1, uWinPlane = -1, uWinO = -1, uWinM = -1, uWinHalf = -1;
+    GridLocs base;  // the grid's program (kVs, kFs)
     int refine = 0;  // reprojection_refine (0 by default, as xr.ini's): 0 off, 1 on, 2 the unconverged in magenta,
                      // 3 the depth shown over the colour
+    // reprojection_edges (1 by default, as xr.ini's; only with refine 0): 0 the grid alone (as 2.0), 1 the depth
+    // edges in two layers (kEdgeVs, kEdgeFs over kCellFs's cells), 2 as 1 with the edges tinted
+    int edges = 1;
+    GLuint progEdge = 0, progCells = 0;
+    GridLocs edge;  // the two layers' program
+    GLint uPass = -1, uEdges = -1;
+    GLint uCellTan = -1, uCellDepthRect = -1, uCellEye = -1, uCellHalfTexel = -1, uCellWindow = -1, uCellWinPlane = -1;
+    GLuint cellsTex = 0, cellsFbo = 0;  // the cells' depth range and farthest texel, both eyes
+    bool edgeFailed = false;            // the two layers' programs could not be made: the grid alone
+    bool cellsDirty = true;             // a new capture (or new cells): the cells to be found again
+    GLuint cellQueries[kQueries] = {};  // the cells' pass timed apart (its own framebuffer)
+    bool cellQueryBusy[kQueries] = {};
+    int cellQueryNext = 0;
+    uint64_t cellGpuNs = 0;
+    uint32_t cellGpuSamples = 0, cellRuns = 0;
     bool failed = false;  // the program or the swapchain could not be made: off until turned on again
     // the pass's cost: GPU (EXT_disjoint_timer_query) or the CPU's submission
     bool timer = false;
@@ -383,40 +402,355 @@ void main() {
 }
 )";
 
-bool initProgram() {
-    GLuint v = compile(GL_VERTEX_SHADER, kVs), f = compile(GL_FRAGMENT_SHADER, kFs);
-    g.prog = glCreateProgram();
-    glAttachShader(g.prog, v);
-    glAttachShader(g.prog, f);
-    glLinkProgram(g.prog);
+// ---- the depth edges in two layers (reprojection_edges, with reprojection_refine 0) --------------------------
+// The grid alone (kVs) has one depth per vertex: a cell across a depth edge (a near mast over the far sea) is a
+// sheet from the near to the far, stretched as the eye moves (the near's border dragged over the background). With
+// the edges on, the same grid is drawn twice, over a pass that finds the edges:
+//  - the cells (kCellFs, once per captured frame: the depth and the eyes it was drawn for change only then): 5 x 5
+//    depth texels over each grid cell, corners included (the window's plane rule as the vertex's), their nearest
+//    and farthest 1 / distance and the farthest texel. A cell is an edge when its depth is not one plane: 1 /
+//    distance of a plane is affine on the picture, so the corners' bilinear mix predicts every sample of a plane
+//    exactly (a slanted floor, the sea at a grazing angle: not edges; the depth's 16 bits are 0.0003 / m); an edge
+//    when a sample is off that by over 0.07 / m and over 5% (grass, foliage over its ground: a few % at most).
+//  - the near layer (u_pass 0): a vertex touching an edge cell, on the far side of those cells' depth range (below
+//    the middle of nearest and farthest), takes their nearest 1 / distance (the near moves rigidly, its own
+//    vertices keep their depth); in the triangles with such a vertex, a fragment whose colour texel is behind (in
+//    an edge cell: on the cell's far side and clearly behind its nearest; next to one: clearly behind the
+//    triangle's depth) is dropped. Its colour uv is always the grid's own, as kVs's.
+//  - the far layer (u_pass 1): a vertex touching an edge cell, on the near side, takes the farthest 1 / distance of
+//    those cells and the farthest texel's colour. A fragment the near layer drops (the same test, on the same
+//    interpolated values) takes its colour from the grid's own uv, exactly as kVs / kFs; only one the near layer
+//    keeps (seen in the far layer: the hole the moved eye uncovers) takes the far uv, and if that texel is still
+//    clearly nearer than the layer, the background of the triangle's moved vertices, then the cell's farthest
+//    texel: the background alone stretched over the hole.
+// Not moving (the eye where it was drawn), every vertex lands on its own pixel whatever its depth (and the clip w
+// is 1 for all: the interpolation does not depend on it), so each pixel is the near layer's (the grid's colour,
+// as kFs) or, where that dropped it, the far layer's with the same uv: the picture of kVs / kFs, pixel for pixel.
+// The grid's vertices are kVs's (kOver 0.02) but its outer ring, pushed out to kOverEdge (lifting the head shows
+// past the picture's border; that ring is outside the picture when not moving).
+// The near layer is drawn in the depth range 0..0.5 and the far layer in 0.5..1, so the near layer always wins
+// where it is (no equal depths to break) and the far layer shows only where the near one has nothing. Drawn near
+// first: the far layer (no discard) has its hidden fragments rejected by the depth test before they are shaded.
+// Each layer keeps the window's plane rule and its mask.
+// reprojection_edges 2 tints the near layer's edge cells cyan and the far layer where it shows (touched) magenta.
+const char* kCellVs = R"(#version 300 es
+// a triangle over the viewport (gl_VertexID 0, 1, 2)
+void main() {
+    gl_Position = vec4(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID & 2) * 2 - 1), 0.0, 1.0);
+}
+)";
+const char* kCellFs = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_depth;
+uniform highp sampler2D u_color;
+uniform vec4 u_tan;         // as kVs's
+uniform vec4 u_depthRect;
+uniform float u_eye;
+uniform float u_halfTexel;
+uniform int u_window;
+uniform vec4 u_winPlane;
+const int kGridX = 160;  // as wq_reproj.cpp's kGridX, kGridY
+const int kGridY = 90;
+const float kOver = 0.02;      // as kEdgeVs's
+const float kOverEdge = 0.05;
+// the cell (column ci, row cj of this eye's (kGridX - 1) x (kGridY - 1); its lower left vertex (ci, cj)): its nearest
+// and farthest 1 / distance (as float bits), its farthest texel (x | y << 16, in the eye's depth half) and whether
+// it is an edge
+layout(location = 0) out uvec4 o_cell;
+vec2 gridG(ivec2 v) {  // as kEdgeVs's
+    vec2 cell = vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver);
+    vec2 g = vec2(v) * cell - kOver;
+    if (v.x == 0) g.x = -kOverEdge;
+    else if (v.x == kGridX - 1) g.x = 1.0 + kOverEdge;
+    if (v.y == 0) g.y = -kOverEdge;
+    else if (v.y == kGridY - 1) g.y = 1.0 + kOverEdge;
+    return g;
+}
+float sampleInv(ivec2 p) {  // 1 / distance at texel p of this eye, the window's plane rule as kVs's
+    vec4 t = texelFetch(u_depth, ivec2(int(u_depthRect.x) + p.x, p.y), 0);
+    float inv = (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
+    if (u_window != 0) {
+        vec2 gt = vec2((float(p.x) + 0.5) / u_depthRect.y, 1.0 - (float(p.y) + 0.5) / u_depthRect.z);
+        vec2 uv = vec2((u_eye + clamp(gt.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, gt.y);
+        vec3 dir = vec3(mix(u_tan.x, u_tan.y, gt.x), mix(u_tan.z, u_tan.w, gt.y), -1.0);
+        if (textureLod(u_color, uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0)
+            inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+    }
+    return inv;
+}
+bool clearly(float a, float b) { return a - b > 0.07 && a - b > 0.05 * a; }  // a clearly over b
+void main() {
+    ivec2 c = ivec2(gl_FragCoord.xy) - ivec2(int(u_eye) * (kGridX - 1), 0);
+    vec2 g0 = clamp(gridG(c), 0.0, 1.0);
+    vec2 g1 = clamp(gridG(c + 1), 0.0, 1.0);
+    ivec2 last = ivec2(int(u_depthRect.y) - 1, int(u_depthRect.z) - 1);
+    // the texels the cell's corner vertices read (kEdgeVs's fetchInv), row 0 the picture's top
+    ivec2 a = clamp(ivec2(int(g0.x * u_depthRect.y), int((1.0 - g1.y) * u_depthRect.z)), ivec2(0), last);
+    ivec2 b = clamp(ivec2(int(g1.x * u_depthRect.y), int((1.0 - g0.y) * u_depthRect.z)), ivec2(0), last);
+    float s[25];
+    float lo = 1e30, hi = 0.0;
+    ivec2 far = a;
+    for (int ky = 0; ky < 5; ky++)
+        for (int kx = 0; kx < 5; kx++) {
+            ivec2 p = a + (ivec2(kx, ky) * (b - a)) / 4;
+            float inv = sampleInv(p);
+            s[ky * 5 + kx] = inv;
+            if (inv < lo) {
+                lo = inv;
+                far = p;
+            }
+            hi = max(hi, inv);
+        }
+    uint edge = 0u;
+    if (clearly(hi, lo)) {
+        // not one plane: a sample off the corners' bilinear mix (at its own place between them)
+        vec2 span = vec2(max(b - a, ivec2(1)));
+        for (int ky = 0; ky < 5; ky++)
+            for (int kx = 0; kx < 5; kx++) {
+                vec2 f = vec2((ivec2(kx, ky) * (b - a)) / 4) / span;
+                float p = mix(mix(s[0], s[4], f.x), mix(s[20], s[24], f.x), f.y);
+                float v = s[ky * 5 + kx];
+                float d = abs(v - p);
+                if (d > 0.07 && d > 0.05 * max(v, p)) edge = 1u;
+            }
+    }
+    o_cell = uvec4(floatBitsToUint(lo), floatBitsToUint(hi), uint(far.x) | (uint(far.y) << 16), edge);
+}
+)";
+// The grid of both layers: kVs's (its outer ring at kOverEdge), the vertices touching an edge cell moved to their
+// cells' nearest (u_pass 0, from their far side) or farthest (u_pass 1, from their near side) depth.
+const char* kEdgeVs = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform mat4 u_clip;        // as kVs's
+uniform vec4 u_tan;
+uniform vec4 u_depthRect;
+uniform float u_eye;
+uniform float u_halfTexel;
+uniform highp sampler2D u_depth;
+uniform highp sampler2D u_color;
+uniform highp usampler2D u_cells;  // kCellFs's: both eyes' cells side by side
+uniform int u_window;
+uniform vec4 u_winPlane;
+uniform int u_pass;         // 0 the near layer, 1 the far layer
+const int kGridX = 160;
+const int kGridY = 90;
+const float kOver = 0.02;      // as kVs's: the vertices where kVs has them
+const float kOverEdge = 0.05;  // but the outer ring, pushed out to here
+out vec2 v_uv;      // as kVs's: the grid's own colour uv
+out vec2 v_g;       // as kVs's
+out float v_invN;   // the near layer's 1 / distance
+out float v_invF;   // the far layer's
+out vec2 v_uvF;     // the far layer's colour uv (the farthest texel's, for a vertex on its cells' near side)
+out vec2 v_gF;      // and its place in the picture
+out float v_bg;     // 1: the vertex touches an edge cell; 0: as kVs's in both layers
+out vec2 v_bgG;     // v_gF * v_bg (v_bgG / v_bg: the touching vertices' far places, interpolated)
+// the cell this vertex closes (its lower left: the provoking vertex, as kVs's): its nearest 1 / distance when an
+// edge (else -1), its farthest, and where its farthest texel is
+flat out vec4 v_cell;
+vec2 gridG(ivec2 v) {
+    vec2 cell = vec2(1.0 / float(kGridX - 1), 1.0 / float(kGridY - 1)) * (1.0 + 2.0 * kOver);
+    vec2 g = vec2(float(v.x), float(v.y)) * cell - kOver;
+    if (v.x == 0) g.x = -kOverEdge;
+    else if (v.x == kGridX - 1) g.x = 1.0 + kOverEdge;
+    if (v.y == 0) g.y = -kOverEdge;
+    else if (v.y == kGridY - 1) g.y = 1.0 + kOverEdge;
+    return g;
+}
+float fetchInv(vec2 gc) {
+    ivec2 q = ivec2(int(u_depthRect.x) + clamp(int(gc.x * u_depthRect.y), 0, int(u_depthRect.y) - 1),
+                    clamp(int((1.0 - gc.y) * u_depthRect.z), 0, int(u_depthRect.z) - 1));
+    vec4 t = texelFetch(u_depth, q, 0);
+    return (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
+}
+vec2 colorUv(vec2 g) { return vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, g.y); }
+vec2 texelG(uint t) {
+    return vec2((float(t & 0xffffu) + 0.5) / u_depthRect.y, 1.0 - (float(t >> 16) + 0.5) / u_depthRect.z);
+}
+void main() {
+    ivec2 v = ivec2(gl_VertexID % kGridX, gl_VertexID / kGridX);
+    vec2 g = gridG(v);
+    vec2 gc = clamp(g, 0.0, 1.0);
+    vec3 dir = vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0);
+    float inv = fetchInv(gc);
+    v_uv = vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, gc.y);
+    if (u_window != 0) {
+        if (textureLod(u_color, v_uv, 0.0).a < 0.5 && dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0)
+            inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+    }
+    // the edge cells among the four around the vertex (at the grid's border, the nearest ones)
+    float lo = 1e30, hi = 0.0;
+    vec2 farG = gc;
+    bool touch = false;
+    int col0 = int(u_eye) * (kGridX - 1);
+    for (int k = 0; k < 4; k++) {
+        ivec2 c = ivec2(clamp(v.x - 1 + (k & 1), 0, kGridX - 2), clamp(v.y - 1 + (k >> 1), 0, kGridY - 2));
+        uvec4 s = texelFetch(u_cells, ivec2(col0 + c.x, c.y), 0);
+        float clo = uintBitsToFloat(s.x), chi = uintBitsToFloat(s.y);
+        bool ce = s.w != 0u;
+        if (k == 0) v_cell = vec4(ce ? chi : -1.0, clo, texelG(s.z));
+        if (ce) {
+            touch = true;
+            if (clo < lo) {
+                lo = clo;
+                farG = texelG(s.z);
+            }
+            hi = max(hi, chi);
+        }
+    }
+    v_g = gc;
+    v_invN = inv;
+    v_invF = inv;
+    v_uvF = v_uv;
+    v_gF = gc;
+    if (touch) {
+        if (inv < 0.5 * (lo + hi)) {
+            v_invN = max(inv, hi);  // the far side: moved with the near
+        } else {
+            v_invF = min(inv, lo);  // the near side: the background behind it
+            v_gF = farG;
+            v_uvF = colorUv(farG);
+        }
+    }
+    v_bg = touch ? 1.0 : 0.0;
+    v_bgG = v_gF * v_bg;
+    gl_Position = u_clip * vec4(dir, u_pass == 0 ? v_invN : v_invF);
+}
+)";
+const char* kEdgeFs = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_color;
+uniform highp sampler2D u_depth;
+uniform vec4 u_tan;         // as kFs's
+uniform vec4 u_depthRect;
+uniform float u_eye;
+uniform float u_halfTexel;
+uniform int u_pass;         // 0 the near layer, 1 the far layer
+uniform int u_edges;        // 2: the near layer's edge cells cyan, the far layer where it shows magenta
+uniform int u_window;       // the window, as kFs's
+uniform vec4 u_winPlane;
+uniform vec3 u_winO;
+uniform mat3 u_winM;
+uniform vec2 u_winHalf;
+in vec2 v_uv;
+in vec2 v_g;
+in float v_invN;
+in float v_invF;
+in vec2 v_uvF;
+in vec2 v_gF;
+in float v_bg;
+in vec2 v_bgG;
+flat in vec4 v_cell;
+out vec4 o_color;
+vec3 tanDir(vec2 g) { return vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0); }
+vec2 colorUv(vec2 g) { return vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, g.y); }
+float sceneInv(vec2 g, float alpha) {  // as kFs's
+    ivec2 px = ivec2(int(u_depthRect.x) + clamp(int(g.x * u_depthRect.y), 0, int(u_depthRect.y) - 1),
+                     clamp(int((1.0 - g.y) * u_depthRect.z), 0, int(u_depthRect.z) - 1));
+    vec4 t = texelFetch(u_depth, px, 0);
+    float inv = (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
+    if (u_window != 0 && alpha < 0.5) {
+        vec3 dir = tanDir(g);
+        if (dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0) inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+    }
+    return inv;
+}
+bool clearly(float a, float b) { return a - b > 0.07 && a - b > 0.05 * a; }  // a clearly over b (nearer)
+// the near layer drops the fragment whose colour texel (1 / distance t) is the background behind it: in an edge
+// cell, on the cell's far side and clearly behind its nearest; next to one, clearly behind the triangle
+bool dropped(float t) {
+    if (v_cell.x >= 0.0) return t < 0.5 * (v_cell.x + v_cell.y) && clearly(v_cell.x, t);
+    return clearly(v_invN, t);
+}
+void main() {
+    vec2 g = v_g;
+    o_color = texture(u_color, v_uv);  // as kFs's: the grid's own uv
+    bool touched = v_bg > 0.0;  // a vertex of this triangle touches an edge cell
+    if (touched) {
+        bool drop = dropped(sceneInv(g, o_color.a));
+        if (u_pass == 0) {
+            if (drop) discard;
+        } else if (!drop) {
+            // the far layer where the near layer keeps its fragment: seen only in the hole the moved eye uncovers
+            // (the near gone from here); the background instead of the near smeared over it
+            g = v_gF;
+            o_color = textureLod(u_color, v_uvF, 0.0);
+            if (clearly(sceneInv(g, o_color.a), v_invF)) {
+                g = v_bgG / v_bg;
+                o_color = textureLod(u_color, colorUv(g), 0.0);
+                if (clearly(sceneInv(g, o_color.a), v_invF)) {
+                    g = v_cell.zw;
+                    o_color = textureLod(u_color, colorUv(g), 0.0);
+                }
+            }
+        }
+    }
+    if (u_window != 0) {
+        // the window's mask done again for this pixel (as kFs's)
+        float inv = sceneInv(g, o_color.a);
+        if (dot(u_winPlane.xyz, tanDir(g)) - u_winPlane.w * inv <= 0.0) {
+            vec3 d = u_winM * vec3(gl_FragCoord.xy, 1.0);
+            float t = -u_winO.z / d.z;
+            vec2 q = u_winO.xy + t * d.xy;
+            if (!(t > 0.0) || abs(q.x) > u_winHalf.x || abs(q.y) > u_winHalf.y) o_color = vec4(0.0);
+        }
+    }
+    if (u_edges == 2 && o_color.a > 0.0) {
+        if (u_pass == 0 && v_cell.x >= 0.0) o_color.rgb = mix(o_color.rgb, vec3(0.0, 1.0, 1.0) * o_color.a, 0.35);
+        else if (u_pass == 1 && touched) o_color.rgb = mix(o_color.rgb, vec3(1.0, 0.0, 1.0) * o_color.a, 0.35);
+    }
+}
+)";
+
+// a program from its two shaders (0: it did not link, logged as `what`)
+GLuint link(const char* vs, const char* fs, const char* what) {
+    GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, v);
+    glAttachShader(prog, f);
+    glLinkProgram(prog);
     glDeleteShader(v);
     glDeleteShader(f);
     GLint linked = 0;
-    glGetProgramiv(g.prog, GL_LINK_STATUS, &linked);
+    glGetProgramiv(prog, GL_LINK_STATUS, &linked);
     if (!linked) {
         char log[1024] = "";
-        glGetProgramInfoLog(g.prog, sizeof log, nullptr, log);
-        rlog("program did not link: %s", log);
-        glDeleteProgram(g.prog);
-        g.prog = 0;
-        return false;
+        glGetProgramInfoLog(prog, sizeof log, nullptr, log);
+        rlog("%s did not link: %s", what, log);
+        glDeleteProgram(prog);
+        return 0;
     }
-    glUseProgram(g.prog);
-    glUniform1i(glGetUniformLocation(g.prog, "u_color"), 0);
-    glUniform1i(glGetUniformLocation(g.prog, "u_depth"), 1);
-    g.uClip = glGetUniformLocation(g.prog, "u_clip");
-    g.uTan = glGetUniformLocation(g.prog, "u_tan");
-    g.uDepthRect = glGetUniformLocation(g.prog, "u_depthRect");
-    g.uEye = glGetUniformLocation(g.prog, "u_eye");
-    g.uHalfTexel = glGetUniformLocation(g.prog, "u_halfTexel");
-    g.uRefine = glGetUniformLocation(g.prog, "u_refine");
-    g.uWindow = glGetUniformLocation(g.prog, "u_window");
-    g.uWinPlane = glGetUniformLocation(g.prog, "u_winPlane");
-    g.uWinO = glGetUniformLocation(g.prog, "u_winO");
-    g.uWinM = glGetUniformLocation(g.prog, "u_winM");
-    g.uWinHalf = glGetUniformLocation(g.prog, "u_winHalf");
-    g.uRayA = glGetUniformLocation(g.prog, "u_rayA");
-    g.uRayM = glGetUniformLocation(g.prog, "u_rayM");
+    return prog;
+}
+
+// a grid program's samplers (colour 0, depth 1) and uniforms; it is left in use
+GridLocs gridLocs(GLuint prog) {
+    GridLocs l;
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "u_color"), 0);
+    glUniform1i(glGetUniformLocation(prog, "u_depth"), 1);
+    l.clip = glGetUniformLocation(prog, "u_clip");
+    l.tan = glGetUniformLocation(prog, "u_tan");
+    l.depthRect = glGetUniformLocation(prog, "u_depthRect");
+    l.eye = glGetUniformLocation(prog, "u_eye");
+    l.halfTexel = glGetUniformLocation(prog, "u_halfTexel");
+    l.refine = glGetUniformLocation(prog, "u_refine");
+    l.window = glGetUniformLocation(prog, "u_window");
+    l.winPlane = glGetUniformLocation(prog, "u_winPlane");
+    l.winO = glGetUniformLocation(prog, "u_winO");
+    l.winM = glGetUniformLocation(prog, "u_winM");
+    l.winHalf = glGetUniformLocation(prog, "u_winHalf");
+    l.rayA = glGetUniformLocation(prog, "u_rayA");
+    l.rayM = glGetUniformLocation(prog, "u_rayM");
+    return l;
+}
+
+bool initProgram() {
+    g.prog = link(kVs, kFs, "program");
+    if (!g.prog) return false;
+    g.base = gridLocs(g.prog);
     // the grid's triangles (made once): two per cell, 16-bit indices
     std::vector<uint16_t> idx;
     idx.reserve(size_t(kGridX - 1) * (kGridY - 1) * 6);
@@ -436,6 +770,64 @@ bool initProgram() {
     glBindVertexArray(0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     if (g.timer) glGenQueries(kQueries, g.queries);
+    return true;
+}
+
+void dropEdges() {
+    if (g.cellsFbo) glDeleteFramebuffers(1, &g.cellsFbo);
+    if (g.cellsTex) glDeleteTextures(1, &g.cellsTex);
+    if (g.progEdge) glDeleteProgram(g.progEdge);
+    if (g.progCells) glDeleteProgram(g.progCells);
+    g.cellsFbo = g.cellsTex = g.progEdge = g.progCells = 0;
+    if (g.timer && g.cellQueries[0]) glDeleteQueries(kQueries, g.cellQueries);
+    for (GLuint& q : g.cellQueries) q = 0;
+    for (bool& b : g.cellQueryBusy) b = false;
+    g.cellsDirty = true;
+}
+
+GLuint makeTexture(GLenum format, uint32_t w, uint32_t h, GLint filter);
+
+// The two layers' programs and the cells' target (reprojection_edges), made the first time they are drawn (after
+// initProgram: its grid's indices and vertex array are theirs too). False: the grid alone from then on (logged).
+bool initEdges() {
+    g.progCells = link(kCellVs, kCellFs, "the edges' cells program");
+    g.progEdge = g.progCells ? link(kEdgeVs, kEdgeFs, "the edges' program") : 0;
+    if (!g.progCells || !g.progEdge) {
+        dropEdges();
+        g.edgeFailed = true;
+        rlog("the edges cannot be drawn: the grid alone");
+        return false;
+    }
+    glUseProgram(g.progCells);
+    glUniform1i(glGetUniformLocation(g.progCells, "u_color"), 0);
+    glUniform1i(glGetUniformLocation(g.progCells, "u_depth"), 1);
+    g.uCellTan = glGetUniformLocation(g.progCells, "u_tan");
+    g.uCellDepthRect = glGetUniformLocation(g.progCells, "u_depthRect");
+    g.uCellEye = glGetUniformLocation(g.progCells, "u_eye");
+    g.uCellHalfTexel = glGetUniformLocation(g.progCells, "u_halfTexel");
+    g.uCellWindow = glGetUniformLocation(g.progCells, "u_window");
+    g.uCellWinPlane = glGetUniformLocation(g.progCells, "u_winPlane");
+    g.edge = gridLocs(g.progEdge);
+    glUniform1i(glGetUniformLocation(g.progEdge, "u_cells"), 2);
+    g.uPass = glGetUniformLocation(g.progEdge, "u_pass");
+    g.uEdges = glGetUniformLocation(g.progEdge, "u_edges");
+    // the cells: both eyes' (kGridX - 1) x (kGridY - 1) side by side; 1 / distance as float bits (RGBA32UI is
+    // colour-renderable in GLES 3.0, a float target is not)
+    g.cellsTex = makeTexture(GL_RGBA32UI, 2 * (kGridX - 1), kGridY - 1, GL_NEAREST);
+    glGenFramebuffers(1, &g.cellsFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, g.cellsFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.cellsTex, 0);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        rlog("the edges' cells are not a complete framebuffer (0x%x): the grid alone", status);
+        dropEdges();
+        g.edgeFailed = true;
+        return false;
+    }
+    if (g.timer) glGenQueries(kQueries, g.cellQueries);
+    g.cellsDirty = true;
+    rlog("the edges' programs made");
     return true;
 }
 
@@ -460,6 +852,7 @@ void dropSwapchain() {
 void freeAll() {
     dropImports();
     dropSwapchain();
+    dropEdges();
     GLuint fbos[] = {g.colorFbo, g.depthFbo, g.outFbo};
     for (GLuint f : fbos)
         if (f) glDeleteFramebuffers(1, &f);
@@ -581,24 +974,28 @@ bool ensureOutput(XrSession session, uint32_t w, uint32_t h, bool srgb) {
     return true;
 }
 
-// the oldest timer query, if done: its time added
+// the timer queries done: their times added (the grid's, `queries`; the edges' cells', `cellQueries`)
 void pollQueries() {
     if (!g.timer) return;
-    for (int k = 0; k < kQueries; k++) {
-        if (!g.queryBusy[k]) continue;
-        GLuint avail = 0;
-        glGetQueryObjectuiv(g.queries[k], GL_QUERY_RESULT_AVAILABLE, &avail);
-        if (!avail) continue;
-        GLint disjoint = 0;
-        glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
-        GLuint ns = 0;
-        glGetQueryObjectuiv(g.queries[k], GL_QUERY_RESULT, &ns);
-        g.queryBusy[k] = false;
-        if (!disjoint) {
-            g.gpuNs += ns;
-            g.gpuSamples++;
+    auto poll = [](GLuint* queries, bool* busy, uint64_t& total, uint32_t& samples) {
+        for (int k = 0; k < kQueries; k++) {
+            if (!busy[k]) continue;
+            GLuint avail = 0;
+            glGetQueryObjectuiv(queries[k], GL_QUERY_RESULT_AVAILABLE, &avail);
+            if (!avail) continue;
+            GLint disjoint = 0;
+            glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+            GLuint ns = 0;
+            glGetQueryObjectuiv(queries[k], GL_QUERY_RESULT, &ns);
+            busy[k] = false;
+            if (!disjoint) {
+                total += ns;
+                samples++;
+            }
         }
-    }
+    };
+    poll(g.queries, g.queryBusy, g.gpuNs, g.gpuSamples);
+    if (g.cellQueries[0]) poll(g.cellQueries, g.cellQueryBusy, g.cellGpuNs, g.cellGpuSamples);
 }
 
 void maybeLog() {
@@ -607,17 +1004,30 @@ void maybeLog() {
     if (now - g.logAt < kLogEveryNs) return;
     const double secs = double(now - g.logAt) / 1e9;
     g.logAt = now;
-    if (g.gpuSamples > 0)
-        rlog("mode %d (refine %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), %u Aurora frames "
-             "captured; GPU %.2f ms a pass, CPU %.2f ms",
-             g.mode, g.refine, g.drawn, secs, g.fallbacks, g.captures, double(g.gpuNs) / 1e6 / g.gpuSamples,
+    // edges: as drawn (0 while refine is on or the edges' programs failed)
+    const int edges = g.refine == 0 && !g.edgeFailed ? g.edges : 0;
+    if (g.gpuSamples > 0) {
+        const double grid = double(g.gpuNs) / 1e6 / g.gpuSamples;
+        rlog("mode %d (refine %d, edges %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), "
+             "%u Aurora frames captured; GPU %.2f ms a pass, CPU %.2f ms",
+             g.mode, g.refine, edges, g.drawn, secs, g.fallbacks, g.captures, grid,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
-    else
-        rlog("mode %d (refine %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), %u Aurora frames "
-             "captured; CPU %.2f ms a pass (no GPU timer)",
-             g.mode, g.refine, g.drawn, secs, g.fallbacks, g.captures, g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
-    g.gpuNs = g.cpuNs = 0;
-    g.gpuSamples = g.drawn = g.fallbacks = g.captures = 0;
+        // the edges' cells, once per captured frame: their time each, and spread over the headset frames
+        if (edges > 0 && g.cellGpuSamples > 0 && g.drawn > 0) {
+            const double cells = double(g.cellGpuNs) / 1e6 / g.cellGpuSamples;
+            const double perFrame = cells * g.cellRuns / g.drawn;
+            rlog("edges: GPU %.2f ms the near and far layers, %.2f ms the cells (%u times: %.2f ms a headset frame); "
+                 "%.2f ms a headset frame in all",
+                 grid, cells, g.cellRuns, perFrame, grid + perFrame);
+        }
+    } else {
+        rlog("mode %d (refine %d, edges %d), %u headset frames reprojected in %.1f s (%u not: no depth for the frame shown), "
+             "%u Aurora frames captured; CPU %.2f ms a pass (no GPU timer)",
+             g.mode, g.refine, edges, g.drawn, secs, g.fallbacks, g.captures,
+             g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
+    }
+    g.gpuNs = g.cpuNs = g.cellGpuNs = 0;
+    g.gpuSamples = g.drawn = g.fallbacks = g.captures = g.cellGpuSamples = g.cellRuns = 0;
 }
 
 }  // namespace
@@ -631,7 +1041,7 @@ void init(const Egl& egl) {
 
 int mode() { return g.mode; }
 
-void configure(XrSession session, int m, int refine) {
+void configure(XrSession session, int m, int refine, int edges) {
     (void)session;
     refine = std::clamp(refine, 0, 3);
     if (refine != g.refine) {
@@ -641,6 +1051,15 @@ void configure(XrSession session, int m, int refine) {
                                   : refine == 1 ? "on"
                                   : refine == 2 ? "on, the pixels that did not converge in magenta"
                                                 : "on, the depth shown over the colour");
+    }
+    edges = std::clamp(edges, 0, 2);
+    if (edges != g.edges) {
+        g.edges = edges;
+        if (m > 0)
+            rlog("edges %s%s", edges == 0 ? "off (the grid alone)"
+                               : edges == 1 ? "on (near and far layers)"
+                                            : "on, tinted (the near layer's edge cells cyan, the far layer magenta)",
+                 edges > 0 && g.refine > 0 ? " (not while the refinement is on)" : "");
     }
     m = std::clamp(m, 0, 2);
     if (m == g.mode) return;
@@ -655,6 +1074,7 @@ void configure(XrSession session, int m, int refine) {
         aurora_xr_set_eye_depth(m > 0);
         if (m == 0) freeAll();
         g.failed = false;
+        g.edgeFailed = false;
         g.logAt = 0;
         g.gpuNs = g.cpuNs = 0;
         g.gpuSamples = g.drawn = g.fallbacks = g.captures = 0;
@@ -744,7 +1164,10 @@ void commit(bool captured, uint32_t tag, const XrPosef drawn[2], const XrFovf& d
         }
     }
     g.pendingColor = g.pendingDepth = false;
-    if (g.valid) g.captures++;
+    if (g.valid) {
+        g.captures++;
+        g.cellsDirty = true;  // the edges' cells are this capture's depth, eyes and window
+    }
 }
 
 bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool srgb, const XrPosef* window,
@@ -773,6 +1196,8 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         fail("the program");
         return false;
     }
+    // the depth edges in two layers (reprojection_edges; not with the refinement, which keeps the grid alone)
+    const bool edges = g.edges > 0 && g.refine == 0 && !g.edgeFailed && (g.progEdge || initEdges());
     if (!ensureOutput(session, 2 * g.eyeW, g.eyeH, srgb)) {
         fail("the swapchain");
         return false;
@@ -791,6 +1216,128 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     }
     const uint64_t cpuStart = nowNs();  // (after the wait for the compositor's image)
     pollQueries();
+    const float tl = std::tan(drawnFov.angleLeft), tr = std::tan(drawnFov.angleRight);
+    const float td = std::tan(drawnFov.angleDown), tu = std::tan(drawnFov.angleUp);
+    const uint32_t dEyeW = g.depthW / 2;
+    // each eye's uniforms, worked out first (the edges' cells need both eyes' before the grid is drawn)
+    struct EyeUniforms {
+        XrPosef outPose;
+        XrFovf outFov;
+        float clip[16];
+        float rayM[9], rayA[3];
+        float winPlane[4], winM[9], winO[3], winHalf[2];
+    } eu[2];
+    for (int eye = 0; eye < 2; eye++) {
+        EyeUniforms& u = eu[eye];
+        // where the eye is shown: mode 1, its position now with the orientation and frustum it was drawn with
+        // (the compositor turns it to the eye's orientation, exactly, as it does without reprojection, and the
+        // picture keeps all it has); mode 2, its pose now with the drawn frustum widened by kWiden (not the runtime's
+        // whole one: the window's fitted frustum would be spread over it, blurred and mostly empty)
+        XrPosef outPose = drawn[eye];
+        XrFovf outFov = drawnFov;
+        if (g.mode == 1) {
+            outPose.position = now[eye].pose.position;
+        } else {
+            outPose = now[eye].pose;
+            const float cx = 0.5f * (tl + tr), hx = 0.5f * (tr - tl) * kWiden;
+            const float cy = 0.5f * (td + tu), hy = 0.5f * (tu - td) * kWiden;
+            outFov = {std::atan(cx - hx), std::atan(cx + hx), std::atan(cy + hy), std::atan(cy - hy)};
+        }
+        u.outPose = outPose;
+        u.outFov = outFov;
+        const M4 clip = mul(mul(projection(std::tan(outFov.angleLeft), std::tan(outFov.angleRight),
+                                           std::tan(outFov.angleDown), std::tan(outFov.angleUp)),
+                                viewOf(outPose)),
+                            fromPose(drawn[eye]));
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) u.clip[j * 4 + i] = clip.m[i][j];
+        // the refinement's line of sight: the eye now in the drawn eye's space (srcFromOut = view(drawn) *
+        // pose(out)): its origin A, and the pixel's direction B = R * K * (fragX, fragY, 1), K taking the pixel
+        // to the output frustum's tangents (x, y, -1) in this eye's viewport
+        const float ol = std::tan(outFov.angleLeft), orr = std::tan(outFov.angleRight);
+        const float od = std::tan(outFov.angleDown), ou = std::tan(outFov.angleUp);
+        const float kx = (orr - ol) / float(g.eyeW), ky = (ou - od) / float(g.eyeH);
+        const float x0 = float(eye * g.eyeW);
+        // K (row-major): (kx, 0, ol - x0 kx), (0, ky, od), (0, 0, -1)
+        const float K[3][3] = {{kx, 0.0f, ol - x0 * kx}, {0.0f, ky, od}, {0.0f, 0.0f, -1.0f}};
+        // R (the rotation of a rigid map from the eye now) * K, column-major for GLSL
+        auto rayMatrix = [&](const M4& m, float* out) {
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++) {
+                    float v = 0.0f;
+                    for (int k = 0; k < 3; k++) v += m.m[r][k] * K[k][c];
+                    out[c * 3 + r] = v;
+                }
+        };
+        if (g.refine > 0) {
+            const M4 so = mul(viewOf(drawn[eye]), fromPose(outPose));
+            rayMatrix(so, u.rayM);
+            u.rayA[0] = so.m[0][3];
+            u.rayA[1] = so.m[1][3];
+            u.rayA[2] = so.m[2][3];
+        }
+        // the window (a frame drawn with its mask): its plane in the drawn eye's space as the frame had it, for the
+        // texels outside its mask, and the eye now in the window's space where it stands now (`window`, else as
+        // drawn) for the mask done again per pixel
+        if (g.capWindow) {
+            const M4 ws = mul(viewOf(drawn[eye]), fromPose(g.capWindowPose));  // the drawn eye's from the window's
+            const float n[3] = {ws.m[0][2], ws.m[1][2], ws.m[2][2]};  // its +z (toward the player)
+            const float c = n[0] * ws.m[0][3] + n[1] * ws.m[1][3] + n[2] * ws.m[2][3];
+            u.winPlane[0] = n[0];
+            u.winPlane[1] = n[1];
+            u.winPlane[2] = n[2];
+            u.winPlane[3] = c;
+            const bool now = window != nullptr;
+            const M4 wo = mul(viewOf(now ? *window : g.capWindowPose), fromPose(outPose));  // the window's from now
+            rayMatrix(wo, u.winM);
+            u.winO[0] = wo.m[0][3];
+            u.winO[1] = wo.m[1][3];
+            u.winO[2] = wo.m[2][3];
+            u.winHalf[0] = now ? windowHalfW : g.capWindowHalf[0];
+            u.winHalf[1] = now ? windowHalfH : g.capWindowHalf[1];
+        }
+    }
+    if (edges && g.cellsDirty) {
+        // the edges' cells, both eyes, once per captured frame (they depend only on its depth, its eyes' frustum
+        // and poses, and its window: all kept with the capture); their own target, before the swapchain's (no
+        // switching back), timed apart
+        g.cellsDirty = false;
+        g.cellRuns++;
+        int cellQuery = -1;
+        if (g.timer && g.cellQueries[0] && !g.cellQueryBusy[g.cellQueryNext]) {
+            cellQuery = g.cellQueryNext;
+            g.cellQueryNext = (g.cellQueryNext + 1) % kQueries;
+            glBeginQuery(GL_TIME_ELAPSED_EXT, g.cellQueries[cellQuery]);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, g.cellsFbo);
+        const GLenum whole = GL_COLOR_ATTACHMENT0;  // all of it written: the last one's not loaded
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &whole);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glUseProgram(g.progCells);
+        glBindVertexArray(g.vao);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, g.depthTex);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g.colorTex);
+        glUniform4f(g.uCellTan, tl, tr, td, tu);
+        glUniform1f(g.uCellHalfTexel, 0.5f / float(g.eyeW));
+        glUniform1i(g.uCellWindow, g.capWindow ? 1 : 0);
+        for (int eye = 0; eye < 2; eye++) {
+            glUniform4f(g.uCellDepthRect, float(eye * dEyeW), float(dEyeW), float(g.depthH), 1.0f / AURORA_XR_DEPTH_REF);
+            glUniform1f(g.uCellEye, float(eye));
+            if (g.capWindow) glUniform4fv(g.uCellWinPlane, 1, eu[eye].winPlane);
+            glViewport(eye * (kGridX - 1), 0, kGridX - 1, kGridY - 1);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        if (cellQuery >= 0) {
+            glEndQuery(GL_TIME_ELAPSED_EXT);
+            g.cellQueryBusy[cellQuery] = true;
+        }
+    }
     int query = -1;
     if (g.timer && g.queries[0] && !g.queryBusy[g.queryNext]) {
         query = g.queryNext;
@@ -811,92 +1358,61 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);  // outside the grid: nothing (transparent)
     glClearDepthf(1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glUseProgram(g.prog);
+    glUseProgram(edges ? g.progEdge : g.prog);
     glBindVertexArray(g.vao);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g.depthTex);
+    if (edges) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, g.cellsTex);
+        glUniform1i(g.uEdges, g.edges);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g.colorTex);
-    const float tl = std::tan(drawnFov.angleLeft), tr = std::tan(drawnFov.angleRight);
-    const float td = std::tan(drawnFov.angleDown), tu = std::tan(drawnFov.angleUp);
-    const uint32_t dEyeW = g.depthW / 2;
+    const GridLocs& L = edges ? g.edge : g.base;
     for (int eye = 0; eye < 2; eye++) {
-        // where the eye is shown: mode 1, its position now with the orientation and frustum it was drawn with
-        // (the compositor turns it to the eye's orientation, exactly, as it does without reprojection, and the
-        // picture keeps all it has); mode 2, its pose now with the drawn frustum widened by kWiden (not the runtime's
-        // whole one: the window's fitted frustum would be spread over it, blurred and mostly empty)
-        XrPosef outPose = drawn[eye];
-        XrFovf outFov = drawnFov;
-        if (g.mode == 1) {
-            outPose.position = now[eye].pose.position;
-        } else {
-            outPose = now[eye].pose;
-            const float cx = 0.5f * (tl + tr), hx = 0.5f * (tr - tl) * kWiden;
-            const float cy = 0.5f * (td + tu), hy = 0.5f * (tu - td) * kWiden;
-            outFov = {std::atan(cx - hx), std::atan(cx + hx), std::atan(cy + hy), std::atan(cy - hy)};
-        }
-        const M4 clip = mul(mul(projection(std::tan(outFov.angleLeft), std::tan(outFov.angleRight),
-                                           std::tan(outFov.angleDown), std::tan(outFov.angleUp)),
-                                viewOf(outPose)),
-                            fromPose(drawn[eye]));
-        float cm[16];
-        for (int i = 0; i < 4; i++)
-            for (int j = 0; j < 4; j++) cm[j * 4 + i] = clip.m[i][j];
-        glUniformMatrix4fv(g.uClip, 1, GL_FALSE, cm);
-        glUniform4f(g.uTan, tl, tr, td, tu);
-        glUniform4f(g.uDepthRect, float(eye * dEyeW), float(dEyeW), float(g.depthH), 1.0f / AURORA_XR_DEPTH_REF);
-        glUniform1f(g.uEye, float(eye));
-        glUniform1f(g.uHalfTexel, 0.5f / float(g.eyeW));
-        // the refinement's line of sight: the eye now in the drawn eye's space (srcFromOut = view(drawn) *
-        // pose(out)): its origin A, and the pixel's direction B = R * K * (fragX, fragY, 1), K taking the pixel
-        // to the output frustum's tangents (x, y, -1) in this eye's viewport
-        glUniform1i(g.uRefine, g.refine);
-        const float ol = std::tan(outFov.angleLeft), orr = std::tan(outFov.angleRight);
-        const float od = std::tan(outFov.angleDown), ou = std::tan(outFov.angleUp);
-        const float kx = (orr - ol) / float(g.eyeW), ky = (ou - od) / float(g.eyeH);
-        const float x0 = float(eye * g.eyeW);
-        // K (row-major): (kx, 0, ol - x0 kx), (0, ky, od), (0, 0, -1)
-        const float K[3][3] = {{kx, 0.0f, ol - x0 * kx}, {0.0f, ky, od}, {0.0f, 0.0f, -1.0f}};
-        // R (the rotation of a rigid map from the eye now) * K, column-major for GLSL
-        auto rayMatrix = [&](const M4& m, float* out) {
-            for (int r = 0; r < 3; r++)
-                for (int c = 0; c < 3; c++) {
-                    float v = 0.0f;
-                    for (int k = 0; k < 3; k++) v += m.m[r][k] * K[k][c];
-                    out[c * 3 + r] = v;
-                }
-        };
+        const EyeUniforms& u = eu[eye];
+        glUniformMatrix4fv(L.clip, 1, GL_FALSE, u.clip);
+        glUniform4f(L.tan, tl, tr, td, tu);
+        glUniform4f(L.depthRect, float(eye * dEyeW), float(dEyeW), float(g.depthH), 1.0f / AURORA_XR_DEPTH_REF);
+        glUniform1f(L.eye, float(eye));
+        glUniform1f(L.halfTexel, 0.5f / float(g.eyeW));
+        glUniform1i(L.refine, g.refine);
         if (g.refine > 0) {
-            const M4 so = mul(viewOf(drawn[eye]), fromPose(outPose));
-            float rm[9];
-            rayMatrix(so, rm);
-            glUniformMatrix3fv(g.uRayM, 1, GL_FALSE, rm);
-            glUniform3f(g.uRayA, so.m[0][3], so.m[1][3], so.m[2][3]);
+            glUniformMatrix3fv(L.rayM, 1, GL_FALSE, u.rayM);
+            glUniform3f(L.rayA, u.rayA[0], u.rayA[1], u.rayA[2]);
         }
-        // the window (a frame drawn with its mask): its plane in the drawn eye's space as the frame had it, for the
-        // texels outside its mask, and the eye now in the window's space where it stands now (`window`, else as
-        // drawn) for the mask done again per pixel
-        glUniform1i(g.uWindow, g.capWindow ? 1 : 0);
+        glUniform1i(L.window, g.capWindow ? 1 : 0);
         if (g.capWindow) {
-            const M4 ws = mul(viewOf(drawn[eye]), fromPose(g.capWindowPose));  // the drawn eye's from the window's
-            const float n[3] = {ws.m[0][2], ws.m[1][2], ws.m[2][2]};  // its +z (toward the player)
-            const float c = n[0] * ws.m[0][3] + n[1] * ws.m[1][3] + n[2] * ws.m[2][3];
-            glUniform4f(g.uWinPlane, n[0], n[1], n[2], c);
-            const bool now = window != nullptr;
-            const M4 wo = mul(viewOf(now ? *window : g.capWindowPose), fromPose(outPose));  // the window's from now
-            float wm[9];
-            rayMatrix(wo, wm);
-            glUniformMatrix3fv(g.uWinM, 1, GL_FALSE, wm);
-            glUniform3f(g.uWinO, wo.m[0][3], wo.m[1][3], wo.m[2][3]);
-            glUniform2f(g.uWinHalf, now ? windowHalfW : g.capWindowHalf[0], now ? windowHalfH : g.capWindowHalf[1]);
+            glUniform4f(L.winPlane, u.winPlane[0], u.winPlane[1], u.winPlane[2], u.winPlane[3]);
+            glUniformMatrix3fv(L.winM, 1, GL_FALSE, u.winM);
+            glUniform3f(L.winO, u.winO[0], u.winO[1], u.winO[2]);
+            glUniform2f(L.winHalf, u.winHalf[0], u.winHalf[1]);
         }
         glViewport(GLint(eye * g.eyeW), 0, GLsizei(g.eyeW), GLsizei(g.eyeH));
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+        if (!edges) {
+            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+        } else {
+            // the near layer in the depth range's front half, then the far layer in its back half: the near always
+            // wins where it is, the far fills where it is not (its hidden fragments rejected before shading)
+            glUniform1i(g.uPass, 0);
+            glDepthRangef(0.0f, 0.5f);
+            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            glUniform1i(g.uPass, 1);
+            glDepthRangef(0.5f, 1.0f);
+            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_SHORT, nullptr);
+        }
         views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-        views[eye].pose = outPose;
-        views[eye].fov = outFov;
+        views[eye].pose = u.outPose;
+        views[eye].fov = u.outFov;
         views[eye].subImage.swapchain = g.chain;
         views[eye].subImage.imageRect = {{int32_t(eye * g.eyeW), 0}, {int32_t(g.eyeW), int32_t(g.eyeH)}};
+    }
+    if (edges) {
+        glDepthRangef(0.0f, 1.0f);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
     }
     // the depth was only for the folds: not stored
     const GLenum discard = GL_DEPTH_ATTACHMENT;

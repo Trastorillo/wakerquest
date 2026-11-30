@@ -43,7 +43,10 @@ void init(const Egl& egl);
 // refine (xr.ini reprojection_refine): each pixel's colour found along its line of sight in the depth (a few
 // fixed-point steps in the fragment shader), not only the grid's interpolation; 0: the grid's alone; 2: as 1, the
 // pixels whose steps did not converge painted magenta (a diagnosis).
-void configure(XrSession session, int mode, int refine);
+// edges (xr.ini reprojection_edges, only while refine is 0): 1 the grid's cells across a depth edge drawn as two
+// layers, the near moved rigidly over the background stretched alone (no sheet from the near to the far); 0 the
+// grid alone (as 2.0); 2 as 1, the edge cells tinted (a diagnosis).
+void configure(XrSession session, int mode, int refine, int edges);
 int mode();
 
 // copyNewestFrame, a diorama frame with its eyes' depth, after its fences, with the copy program and its uniforms

@@ -268,6 +268,9 @@ struct Settings {
     // reprojection_refine: each pixel along its line of sight in the depth (wq_reproj.cpp); 0 off, 2 the pixels that
     // did not converge in magenta
     int reprojectionRefine = 0;
+    // reprojection_edges: the depth edges as two layers, the near moved rigidly over the background (wq_reproj.cpp;
+    // only with reprojection_refine 0); 0 the grid alone (as 2.0), 2 the edge cells tinted
+    int reprojectionEdges = 1;
 };
 
 const char kDefaultSettings[] =
@@ -460,7 +463,10 @@ const char kDefaultSettings[] =
     "# reprojection_refine 1 = each pixel found along its line of sight in the game's depth (sharp edges); 0 = the\n"
     "# grid's alone; 2 = as 1, the pixels it could not settle painted magenta; 3 = as 1, the depth shown over the\n"
     "# picture (grey, near light: it must sit on its objects) (tests).\n"
-    "reprojection_refine = 0\n";
+    "reprojection_refine = 0\n"
+    "# reprojection_edges 1 = near things move rigidly over the background as the head moves (their edges no\n"
+    "# longer stretched; only with reprojection_refine = 0); 0 = off (as 2.0); 2 = as 1, the edges tinted (tests).\n"
+    "reprojection_edges = 1\n";
 
 // The Rendimiento presets (perf_preset): the keys each sets when chosen, in xr.ini's form.
 const char* const kPresetNames[] = {"personal", "ahorro", "equilibrado", "maximo"};
@@ -613,6 +619,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "window_vignette")) s.windowVignette = on;
     else if (!strcmp(key, "reprojection")) s.reprojection = !on ? 0 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_refine")) s.reprojectionRefine = !on ? 0 : f >= 3.0f ? 3 : f >= 2.0f ? 2 : 1;
+    else if (!strcmp(key, "reprojection_edges")) s.reprojectionEdges = !on ? 0 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "window_hud_scale")) s.windowHudScale = clampf(f, 0.2f, 5.0f);
     else if (!strcmp(key, "window_hud_move")) s.windowHudMove = on;
     else if (!strcmp(key, "window_hud_pose")) {
@@ -824,6 +831,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "window_vignette")) return flag(s.windowVignette);
     if (!strcmp(key, "reprojection")) return s.reprojection == 2 ? "2" : flag(s.reprojection > 0);
     if (!strcmp(key, "reprojection_refine")) return s.reprojectionRefine >= 2 ? std::to_string(s.reprojectionRefine) : flag(s.reprojectionRefine > 0);
+    if (!strcmp(key, "reprojection_edges")) return s.reprojectionEdges == 2 ? "2" : flag(s.reprojectionEdges > 0);
     return std::string();
 }
 
@@ -4347,7 +4355,8 @@ void runFrame() {
         s_refreshDirty = false;
         setRefreshRate();
     }
-    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine);  // (only acts when it changes)
+    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine,
+                   s.settings.reprojectionEdges);  // (only acts when it changes)
     updatePerformance();
     pollGpuBusy();
     updateScreenStereo();
