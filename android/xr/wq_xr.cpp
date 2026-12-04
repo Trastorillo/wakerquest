@@ -266,6 +266,9 @@ struct Settings {
     // stays so, never under thermal_min of them; under thermal_headroom_low for 60 s, a step back up.
     // The lower of the two caps (dynres's, this) is the one drawn.
     bool thermalDynres = true;
+    // Meta Quest Super Resolution (XR_FB_composition_layer_settings): the compositor upscales and sharpens the
+    // window's, the model's and the immersive mode's eye pictures
+    bool superResolution = true;
     float thermalHeadroomHigh = 0.85f;
     float thermalHeadroomLow = 0.7f;
     float thermalMin = 0.6f;
@@ -438,6 +441,9 @@ const char kDefaultSettings[] =
     "# of the mode's resolution (0.5-1); one step up after 60 s under thermal_headroom_low. With dynres, the\n"
     "# lower of the two is drawn.\n"
     "thermal_dynres = 1\n"
+    "# super_resolution 1 = Meta Quest Super Resolution: the headset sharpens the window's, the model's and the\n"
+    "# immersive mode's pictures (a little more GPU in the compositor)\n"
+    "super_resolution = 1\n"
     "thermal_headroom_high = 0.85\n"
     "thermal_headroom_low = 0.7\n"
     "thermal_min = 0.6\n"
@@ -621,6 +627,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "dynres_up_s")) s.dynresUpS = clampf(f, 3.0f, 60.0f);
     else if (!strcmp(key, "dynres_drop2_fps")) s.dynresDrop2Fps = clampf(f, 5.0f, 30.0f);
     else if (!strcmp(key, "thermal_dynres")) s.thermalDynres = on;
+    else if (!strcmp(key, "super_resolution")) s.superResolution = on;
     else if (!strcmp(key, "thermal_headroom_high")) s.thermalHeadroomHigh = clampf(f, 0.3f, 1.5f);
     else if (!strcmp(key, "thermal_headroom_low")) s.thermalHeadroomLow = clampf(f, 0.1f, 1.4f);
     else if (!strcmp(key, "thermal_min")) s.thermalMin = clampf(f, 0.5f, 1.0f);
@@ -831,6 +838,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "dynres_up_s")) return num(s.dynresUpS);
     if (!strcmp(key, "dynres_drop2_fps")) return num(s.dynresDrop2Fps);
     if (!strcmp(key, "thermal_dynres")) return flag(s.thermalDynres);
+    if (!strcmp(key, "super_resolution")) return flag(s.superResolution);
     if (!strcmp(key, "thermal_headroom_high")) return num(s.thermalHeadroomHigh);
     if (!strcmp(key, "thermal_headroom_low")) return num(s.thermalHeadroomLow);
     if (!strcmp(key, "thermal_min")) return num(s.thermalMin);
@@ -1076,6 +1084,7 @@ struct Xr {
     uint64_t menuCloseUntil = 0;  // ns: the game's options menu closed by left grip + Y (its L+R+Z held until then)
     bool hasPerf = false;
     int perfApplied = -1;
+    bool hasLayerSettings = false;  // XR_FB_composition_layer_settings (Super Resolution)
     // the controllers' profiles the runtime lists (1.1.1): Quest 3 / 3S's Touch Plus, the Touch Pro
     bool hasTouchPlus = false, hasTouchPro = false;
     // the GPU's load (pollGpuBusy): the runtime's counter (XR_META_performance_metrics), else kgsl's
@@ -1307,6 +1316,8 @@ bool initInstance() {
         }
     s.hasPerf = hasExtension(exts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
     if (s.hasPerf) enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+    s.hasLayerSettings = hasExtension(exts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+    if (s.hasLayerSettings) enable.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
     s.hasPerfMetrics = hasExtension(exts, XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
     if (s.hasPerfMetrics) enable.push_back(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
     // the controllers' own profiles (1.1.1), asked for only when listed: Quest 3 and 3S's Touch Plus
@@ -4534,6 +4545,12 @@ void runFrame() {
         proj.space = s.space;
         proj.viewCount = 2;
         proj.views = projViews;
+        // Meta Quest Super Resolution (super_resolution): the compositor upscales and sharpens the eye pictures
+        static XrCompositionLayerSettingsFB superRes{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        if (s.hasLayerSettings && s.settings.superResolution) {
+            superRes.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+            proj.next = &superRes;
+        }
         // the eyes carry the table's mask in their alpha: the room shows around the model
         if (s.hudFrame) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         // the window's wooden frame (screen_frame, as the giant screen's): four opaque quads at the

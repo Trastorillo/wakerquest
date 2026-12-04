@@ -389,6 +389,11 @@ const Item kPerformance[] = {
      {"Lo cercano no salta al mover la cabeza", "Near things do not jump as the head moves",
       "Le proche ne saute plus en bougeant la tête"},
      kSwitch},
+    // Meta Quest Super Resolution on the window's, the model's and the immersive mode's eyes
+    {kXr, "super_resolution", {"Super Resolution", "Super Resolution", "Super Resolution"},
+     {"Las gafas enfocan la imagen (ventana, maqueta, inmersivo)", "The headset sharpens the picture (window, model, immersive)",
+      "Le casque rend l'image plus nette (fenêtre, maquette, immersif)"},
+     kSwitch},
     {kXr, "npc_draw_distance", {"Distancia de personajes", "Character distance", "Distance des personnages"},
      {"Más lejos no se dibujan; menos = más fluido", "Farther ones are not drawn; less = smoother",
       "Plus loin, non dessinés ; moins = plus fluide"},

@@ -19,6 +19,13 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.2.1
+
+- **Super Resolution de Meta:** las gafas reescalan y enfocan la imagen de la ventana, la maqueta y el inmersivo,
+  así que se ve más nítida. Activada por defecto; se apaga en el panel, pestaña Rendimiento, o con
+  `super_resolution = 0` en `xr.ini`. Gasta un poco más de GPU: si notas tirones o que las gafas se calientan,
+  apágala.
+
 ### Novedades de la 2.2
 
 - **Reproyección con una malla más fina:** la malla se ajusta a la profundidad del juego (un vértice cada 3
@@ -323,6 +330,10 @@ background. With your head still, the picture is the same as 2.0's. It is not pe
 depth's resolution (a bit stepped) and big gaps are filled with stretched background. It costs a little more
 GPU than 2.0 (over 1 ms a refresh in our tests); if you notice stutter, `reprojection_edges = 0` in `xr.ini`
 goes back to 2.0 (`2` = diagnostics, tints the detected edges).
+
+New in 2.2.1: Meta Quest Super Resolution on the window, the diorama and the immersive mode (the headset upscales
+and sharpens their pictures, so they look sharper). On by default; turn it off in the panel's Performance tab or with
+`super_resolution = 0` in `xr.ini` if you notice stutter or heat.
 
 New in 2.2: reprojection with a finer mesh, fitted to the game's depth (a vertex every 3 depth texels, the depth
 having half the picture's lines; every 4 or more only past 900 depth texels on a side, to stay under about 300
