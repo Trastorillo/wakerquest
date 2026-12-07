@@ -15,10 +15,14 @@ struct Host {
     void (*xrSet)(const char* key, const char* value);
     void (*resetPosition)();                // the model back in front of the player
     void (*resetPanels)();                  // the HUD and the dialogues back in their places
-    // the Acerca de tab: "version" (the APK's versionName) and "update" (the check's state: "" none yet,
-    // "busy", "latest\t<local>\t<published>", "new\t<published>\t<local>" or "error\t<why>")
+    // the Acerca de tab: "version" (the APK's versionName) and "update" (the update's state, Updater.java:
+    // "" none yet, "busy", "latest\t<local>\t<published>", "new\t<published>\t<local>", "none",
+    // "error\t<why>", "download\t<percent>\t<version>", "dlerror\t<why>", "bad\t<why>", "ready\t<version>",
+    // "permission", "installing" or "insterror\t<why>")
     std::string (*info)(const char* key);
-    void (*checkUpdate)();                  // asks GitHub for the latest version, in the background
+    // the update's next step, in the background: "check" (GitHub's latest), "download" (its APK, checked) or
+    // "install" (the system's installer; the game closes if the player accepts)
+    void (*updateStep)(const char* step);
 };
 
 void init(const Host& host, XrSession session, bool srgb);

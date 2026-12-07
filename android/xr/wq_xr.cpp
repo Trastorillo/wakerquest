@@ -293,8 +293,14 @@ struct Settings {
     // reprojection_grid: 1 the fine grid (a vertex every 3 texels of the eye's depth, on their centres), 0 the fixed
     // 160 x 90 one (as 2.1)
     int reprojectionGrid = 1;
+    // reprojection_edge_mode (with reprojection_edges on): 0 the cut, the near and far layers (as 2.2); 1 the fine
+    // edges, each edge pixel found along its line of sight in the depth (wq_reproj.cpp kFineFs). Its default is
+    // WQR_EDGE_MODE_DEFAULT (wq_reproj.h), kDefaultSettings's too
+    int reprojectionEdgeMode = WQR_EDGE_MODE_DEFAULT;
 };
 
+#define WQR_STRINGIFY_(x) #x
+#define WQR_STRINGIFY(x) WQR_STRINGIFY_(x)
 const char kDefaultSettings[] =
     "# WakerQuest: the screen in the headset. Read again while playing.\n"
     "# The controllers: left grip + Y opens and closes the settings panel (and closes the game's options\n"
@@ -505,7 +511,11 @@ const char kDefaultSettings[] =
     "reprojection_edges = 1\n"
     "# reprojection_grid 1 = the reprojection's grid as fine as the game's depth (no grid seen at lower\n"
     "# resolutions); 0 = the fixed grid of 2.1.\n"
-    "reprojection_grid = 1\n";
+    "reprojection_grid = 1\n"
+    "# reprojection_edge_mode (with reprojection_edges): 1 = fine edges (each pixel at a near thing's edge found\n"
+    "# along its line of sight in the game's depth: sharp, the gap behind it filled with the background); 0 = the\n"
+    "# cut of 2.2 (the near thing cut out and moved over the background).\n"
+    "reprojection_edge_mode = " WQR_STRINGIFY(WQR_EDGE_MODE_DEFAULT) "\n";
 
 // The Rendimiento presets (perf_preset): the keys each sets when chosen, in xr.ini's form.
 const char* const kPresetNames[] = {"personal", "ahorro", "equilibrado", "maximo"};
@@ -668,6 +678,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "reprojection_refine")) s.reprojectionRefine = !on ? 0 : f >= 3.0f ? 3 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_edges")) s.reprojectionEdges = !on ? 0 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_grid")) s.reprojectionGrid = on ? 1 : 0;
+    else if (!strcmp(key, "reprojection_edge_mode")) s.reprojectionEdgeMode = on ? 1 : 0;
     else if (!strcmp(key, "window_hud_scale")) s.windowHudScale = clampf(f, 0.2f, 5.0f);
     else if (!strcmp(key, "window_hud_move")) s.windowHudMove = on;
     else if (!strcmp(key, "window_hud_pose")) {
@@ -895,6 +906,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "reprojection_refine")) return s.reprojectionRefine >= 2 ? std::to_string(s.reprojectionRefine) : flag(s.reprojectionRefine > 0);
     if (!strcmp(key, "reprojection_edges")) return s.reprojectionEdges == 2 ? "2" : flag(s.reprojectionEdges > 0);
     if (!strcmp(key, "reprojection_grid")) return flag(s.reprojectionGrid > 0);
+    if (!strcmp(key, "reprojection_edge_mode")) return flag(s.reprojectionEdgeMode > 0);
     return std::string();
 }
 
@@ -3808,9 +3820,9 @@ void hostResetPanels() {
     hostSet("window_hud_scale", "1");
 }
 
-// The Acerca de tab (wq_panel.cpp): the APK's version and the update check, both WakerQuestActivity's
-// (Java: the request to GitHub on a thread of its own; it only reads, nothing is downloaded). On the
-// layer's thread, attached to the VM (threadMain).
+// The Acerca de tab (wq_panel.cpp): the APK's version and the update, both WakerQuestActivity's (Java,
+// Updater.java: GitHub's releases, the APK's download and the system's installer, each on a thread of its
+// own and only when the panel asks). On the layer's thread, attached to the VM (threadMain).
 std::string activityString(const char* method) {
     JNIEnv* env = nullptr;
     if (!s.vm || !s.activity || s.vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return std::string();
@@ -3863,20 +3875,33 @@ std::string hostInfo(const char* key) {
     }
     return std::string();
 }
-void hostCheckUpdate() {
+void hostUpdateStep(const char* step) {
     JNIEnv* env = nullptr;
     if (!s.vm || !s.activity || s.vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+    const char* method = !strcmp(step, "download") ? "downloadUpdate"
+                         : !strcmp(step, "install") ? "installUpdate"
+                                                     : "checkForUpdate";
+    if (!strcmp(step, "install")) {
+        // the installer replaces this APK and ends the process: xr.ini on the disk first (it is written at
+        // every change, wq_xr_set; here only flushed to the storage)
+        const int fd = open(s.settingsPath, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            fsync(fd);
+            close(fd);
+        }
+        xrlog("update: xr.ini flushed before the installer");
+    }
     jclass cls = env->GetObjectClass(s.activity);
-    const jmethodID m = env->GetMethodID(cls, "checkForUpdate", "()V");
+    const jmethodID m = env->GetMethodID(cls, method, "()V");
     env->DeleteLocalRef(cls);
     if (!m) {
         env->ExceptionClear();
-        xrlog("update check: not in this APK");
+        xrlog("update: %s not in this APK", method);
         return;
     }
     env->CallVoidMethod(s.activity, m);
     if (env->ExceptionCheck()) env->ExceptionClear();
-    xrlog("update check: asked (GitHub, Trastorillo/wakerquest)");
+    xrlog("update: %s asked (GitHub, Trastorillo/wakerquest)", step);
 }
 
 // ---- Head poses (the diorama) ----------------------------------------------------------------------
@@ -4419,8 +4444,8 @@ void runFrame() {
         s_refreshDirty = false;
         setRefreshRate();
     }
-    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine,
-                   s.settings.reprojectionEdges, s.settings.reprojectionGrid);  // (only acts when it changes)
+    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine, s.settings.reprojectionEdges,
+                   s.settings.reprojectionGrid, s.settings.reprojectionEdgeMode);  // (only acts when it changes)
     updatePerformance();
     pollGpuBusy();
     updateScreenStereo();
@@ -4883,7 +4908,7 @@ void threadMain() {
         return;
     }
     wqr::init({s.display, s.createImage, s.destroyImage, s.nativeClientBuffer, s.imageTargetTexture});
-    wqp::init({hostGet, hostSet, hostResetPosition, hostResetPanels, hostInfo, hostCheckUpdate}, s.session, s.srgb);
+    wqp::init({hostGet, hostSet, hostResetPosition, hostResetPanels, hostInfo, hostUpdateStep}, s.session, s.srgb);
     s.panelReady = true;
     xrlog("headset layer ready; waiting for the session");
     while (!s.exiting) {

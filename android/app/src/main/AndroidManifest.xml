@@ -15,9 +15,11 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.oculus.permission.USE_SCENE" />
     <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
-    <!-- The settings panel's "Buscar actualización" (WakerQuestActivity.checkForUpdate): it reads the
-         latest version on GitHub, nothing else (Borealis's libraries ask for it too). -->
+    <!-- The settings panel's update (Acerca de; Updater.java): GitHub's releases read, and the APK
+         downloaded and handed to the system's installer only when the player presses for it (Borealis's
+         libraries ask for INTERNET too). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -60,6 +62,16 @@
             android:process=":setup"
             android:theme="@android:style/Theme.DeviceDefault"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection|fontScale" />
+        <!-- The update (Updater.java): the package installer's answer to its session, and the downloaded APK
+             for the install intent when no session can be made (that one file, read only, granted per intent). -->
+        <receiver
+            android:name="io.github.wakerquest.Updater$InstallResult"
+            android:exported="false" />
+        <provider
+            android:name="io.github.wakerquest.Updater$ApkProvider"
+            android:authorities="io.github.wakerquest.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

@@ -117,6 +117,9 @@ const Option kPerfPreset[] = {{"ahorro", {"Ahorro", "Saving", "Économie"}},
                               {"equilibrado", {"Equilibrado", "Balanced", "Équilibré"}},
                               {"maximo", {"Máximo", "Maximum", "Maximum"}},
                               {"personal", {"Personal", "Custom", "Perso"}}};
+// reprojection_edge_mode (wq_reproj.cpp): the near things' edges cut out (2.2) or found pixel by pixel
+const Option kEdgeMode[] = {{"0", {"Recorte (2.2)", "Cut (2.2)", "Découpe (2.2)"}},
+                            {"1", {"Bordes finos", "Fine edges", "Bords fins"}}};
 const Option kAnchor[] = {{"world", {"Habitación", "Room", "Pièce"}}, {"camera", {"Cámara", "Camera", "Caméra"}}};
 const Option kLanguage[] = {{"auto", {"Auto"}},       {"es", {"Español"}}, {"en", {"English"}},
                             {"fr", {"Français"}},     {"de", {"Deutsch"}}, {"it", {"Italiano"}}};
@@ -389,6 +392,10 @@ const Item kPerformance[] = {
      {"Lo cercano no salta al mover la cabeza", "Near things do not jump as the head moves",
       "Le proche ne saute plus en bougeant la tête"},
      kSwitch},
+    {kXr, "reprojection_edge_mode", {"Bordes de la reproyección", "Reprojection edges", "Bords de la reprojection"},
+     {"Bordes finos: más nítidos al mover la cabeza", "Fine edges: sharper as the head moves",
+      "Bords fins : plus nets en bougeant la tête"},
+     kStepper, OPTS(kEdgeMode)},
     {kXr, "npc_draw_distance", {"Distancia de personajes", "Character distance", "Distance des personnages"},
      {"Más lejos no se dibujan; menos = más fluido", "Farther ones are not drawn; less = smoother",
       "Plus loin, non dessinés ; moins = plus fluide"},
@@ -450,13 +457,14 @@ const Item kControls[] = {
       "Avec un grip serré : l'objet à sa place"},
      kInfo},
 };
-// the version and the update check (the Host's info and checkUpdate: WakerQuestActivity, GitHub)
+// the version and the update (the Host's info and updateStep: WakerQuestActivity, Updater.java, GitHub): one
+// button that checks, then downloads (Actualizar), then installs (Instalar), the state in its hint
 const Item kAbout[] = {
     {kAction, "version", {"Versión", "Version", "Version"},
      {"WakerQuest instalado en tus gafas", "WakerQuest on your headset", "WakerQuest sur votre casque"}, kInfo},
     {kAction, "check_update", {"Buscar actualización", "Check for updates", "Mise à jour"},
-     {"Compara con la última en GitHub; no descarga nada", "Compares with GitHub's latest; downloads nothing",
-      "Compare avec GitHub ; ne télécharge rien"},
+     {"Mira GitHub; solo descarga si pulsas Actualizar", "Looks at GitHub; downloads only on Update",
+      "Regarde GitHub ; télécharge sur Mettre à jour"},
      kButton},
 };
 #undef OPTS
@@ -488,14 +496,35 @@ const Tr kTitle{"Ajustes de VR", "VR settings", "Réglages VR"};
 const Tr kCloseText{"Cerrar", "Close", "Fermer"};
 const Tr kYes{"Sí", "Yes", "Oui"}, kNo{"No", "No", "Non"};
 const Tr kApply{"Aplicar", "Apply", "Appliquer"}, kSearch{"Buscar", "Check", "Vérifier"};
-// the update check's state (updateText)
+const Tr kUpdate{"Actualizar", "Update", "Mettre à jour"}, kInstall{"Instalar", "Install", "Installer"};
+// the update's state (updateText)
 const Tr kBusy{"Buscando...", "Checking...", "Recherche..."};
-const Tr kLatest{"Tienes la última (", "You have the latest (", "Vous avez la dernière ("};
+const Tr kLatest{"Tienes la última versión (", "You have the latest (", "Vous avez la dernière ("};
 const Tr kPublished{"; publicada: ", "; published: ", " ; publiée : "};
-const Tr kNewOne{"Hay una nueva: ", "A new one: ", "Nouvelle version : "};
+const Tr kNewOne{"Nueva versión ", "New version ", "Nouvelle version "};
 const Tr kYouHave{" (tienes ", " (you have ", " (vous avez "};
-const Tr kOffline{"Error: sin conexión", "Error: no connection", "Erreur : pas de connexion"};
-const Tr kError{"Error: ", "Error: ", "Erreur : "};
+const Tr kOffline{"No se pudo comprobar: sin conexión", "Could not check: no connection",
+                  "Vérification impossible : hors ligne"};
+const Tr kError{"No se pudo comprobar: ", "Could not check: ", "Vérification impossible : "};
+const Tr kNoApk{"No hay ninguna versión con APK", "No version with an APK yet", "Aucune version avec APK"};
+const Tr kDownloading{"Descargando ", "Downloading ", "Téléchargement "};
+const Tr kDlOffline{"No se pudo descargar: sin conexión", "Could not download: no connection",
+                    "Téléchargement impossible : hors ligne"};
+const Tr kDlError{"No se pudo descargar: ", "Could not download: ", "Téléchargement impossible : "};
+// the downloaded APK did not fit (Updater.verify: "size", "unreadable", "package", "version"; it is deleted)
+const Tr kBadSize{"APK incompleto; borrado", "Incomplete APK; deleted", "APK incomplet ; supprimé"};
+const Tr kBadPackage{"El APK no es de WakerQuest; borrado", "The APK is not WakerQuest; deleted",
+                     "L'APK n'est pas WakerQuest ; supprimé"};
+const Tr kBadVersion{"El APK no es más nuevo; borrado", "The APK is not newer; deleted",
+                     "L'APK n'est pas plus récent ; supprimé"};
+const Tr kBadApk{"APK no válido; borrado", "Invalid APK; deleted", "APK invalide ; supprimé"};
+const Tr kReady{" lista; se cerrará el juego: guarda antes", " ready; the game will close: save first",
+                " prête ; le jeu va fermer : sauvegardez"};
+const Tr kPermission{"Permite instalar apps a WakerQuest y vuelve", "Let WakerQuest install apps, then again",
+                     "Autorisez WakerQuest à installer, puis encore"};
+const Tr kInstalling{"Abriendo el instalador del sistema...", "Opening the system installer...",
+                     "Ouverture de l'installateur..."};
+const Tr kInstError{"No se pudo instalar: ", "Could not install: ", "Installation impossible : "};
 
 // The game's keys, for the game thread's mirror (wq_xr_panel_game_keys)
 const char* const kGameKeys[] = {"COS_CAMERA_INVERT_X", "COS_CAMERA_INVERT_Y",
@@ -656,12 +685,38 @@ std::string updateText() {
     }
     if (f[0] == "new")  // new, published, local
         return std::string(tr(kNewOne)) + field(1) + tr(kYouHave) + field(2) + ")";
+    if (f[0] == "none") return tr(kNoApk);
     if (f[0] == "error") {
         const std::string why = field(1);
         if (why == "offline") return tr(kOffline);
         return std::string(tr(kError)) + why;
     }
+    if (f[0] == "download") return std::string(tr(kDownloading)) + field(2) + ": " + field(1) + " %";
+    if (f[0] == "dlerror") {
+        const std::string why = field(1);
+        if (why == "offline") return tr(kDlOffline);
+        return std::string(tr(kDlError)) + why;
+    }
+    if (f[0] == "bad") {
+        const std::string why = field(1);
+        return tr(why == "size" ? kBadSize : why == "package" ? kBadPackage : why == "version" ? kBadVersion : kBadApk);
+    }
+    if (f[0] == "ready") return field(1) + tr(kReady);
+    if (f[0] == "permission") return tr(kPermission);
+    if (f[0] == "installing") return tr(kInstalling);
+    if (f[0] == "insterror") return std::string(tr(kInstError)) + field(1);
     return st;
+}
+
+// The update's next step for its button (the state's first field): "check", "download", "install", or ""
+// while one runs
+std::string updateNext() {
+    const std::string st = p.host.info ? p.host.info("update") : std::string();
+    const std::string head = st.substr(0, st.find('\t'));
+    if (head == "busy" || head == "download" || head == "installing") return std::string();
+    if (head == "new" || head == "dlerror" || head == "bad") return "download";
+    if (head == "ready" || head == "permission" || head == "insterror") return "install";
+    return "check";
 }
 
 // A row's hint: its own, or the update check's state
@@ -745,8 +800,11 @@ void press(const Item& it) {
         wqp::close();
         plog("the game's full options menu");
     } else if (!strcmp(it.key, "check_update")) {
-        if (p.host.checkUpdate) p.host.checkUpdate();
-        plog("checking for an update");
+        const std::string next = updateNext();
+        if (!next.empty() && p.host.updateStep) {
+            p.host.updateStep(next.c_str());
+            plog("update: ", next.c_str());
+        }
     }
     p.dirty = true;
 }
@@ -821,8 +879,15 @@ void drawPanel() {
         } else if (it.kind == kButton) {
             const Hit h{kPress, i};
             const bool search = it.src == kAction && !strcmp(it.key, "check_update");
+            // the update's button: what it does next (Buscar, Actualizar, Instalar; "..." while one runs)
+            const std::string next = search ? updateNext() : std::string();
+            const char* label = !search ? tr(kApply)
+                                : next == "download" ? tr(kUpdate)
+                                : next == "install"  ? tr(kInstall)
+                                : next.empty()       ? "..."
+                                                     : tr(kSearch);
             c.roundRect(kStepMinusX - kButtonR, y - 24, kStepPlusX + kButtonR, y + 24, 24.0f, fill(h));
-            c.text((kStepMinusX + kStepPlusX) * 0.5f, y + 10, kFontSmall, tr(search ? kSearch : kApply), white, 1);
+            c.text((kStepMinusX + kStepPlusX) * 0.5f, y + 10, kFontSmall, label, white, 1);
         } else if (!text.empty()) {
             // an information row's value (the version), where a stepper's would be
             c.text(kStepPlusX + kButtonR, y + 10, kFontSmall, text.c_str(), white, 2);

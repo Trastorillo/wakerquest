@@ -136,6 +136,14 @@ struct State {
     GLuint cellsTex = 0, cellsFbo = 0;  // the cells' depth range and farthest texel, both eyes
     int cellsW = 0, cellsH = 0;         // its size: both eyes' (nx - 1) x (ny - 1)
     bool edgeFailed = false;            // the two layers' programs could not be made: the grid alone
+    // reprojection_edge_mode (WQR_EDGE_MODE_DEFAULT, as xr.ini's; only with the edges on): 0 the two layers (as
+    // 2.2), 1 the fine edges (kEdgeVs's near layer once, kFineFs's search in its edge triangles), made the first
+    // time they are drawn
+    int edgeMode = WQR_EDGE_MODE_DEFAULT;
+    GLuint progFine = 0;
+    GridLocs fine;  // the fine edges' program
+    GLint uFineEdges = -1;
+    bool fineFailed = false;  // its program could not be made: the two layers instead
     bool cellsDirty = true;             // a new capture (or new cells): the cells to be found again
     GLuint cellQueries[kQueries] = {};  // the cells' pass timed apart (its own framebuffer)
     bool cellQueryBusy[kQueries] = {};
@@ -766,6 +774,147 @@ void main() {
 }
 )";
 
+// ---- the fine edges (reprojection_edge_mode 1, with reprojection_edges) -------------------------------------
+// The edges' near layer alone (kEdgeVs, u_pass 0: the vertices touching an edge cell on its far side moved with
+// the near, so the near's whole cells move rigidly and its outline is always inside them; the next ring of cells
+// stretched over the hole the moved eye uncovers: one sheet, no gap), drawn once, and in its triangles that touch
+// an edge cell no colour from the grid at all: each pixel's own, found along its line of sight in the depth (the
+// refinement's search, kFs's), so the edge lands at the depth's resolution instead of the cells'. Elsewhere (a
+// plane: nothing to find) the grid's uv, as kEdgeFs's. No discard and no second layer: cheaper than the two layers.
+// The search, per pixel: the line of sight of this pixel of the eye now in the drawn eye's space, P(t) = A + t B;
+// from the grid's guess, three fixed-point steps (the depth where the guess is, then the point of the line at that
+// depth, kFs's stepFrom), the nearest and farthest 1 / distance met kept; then, deterministically:
+//  - one step from the nearest, taken when consistent (the depth where it lands is about that one): what is in
+//    front wins (the near over the background it moved onto);
+//  - else, converged (the last move under 1.5 depth texels): the steps' end;
+//  - else (the steps swing between the near and the far: the hole the moved eye uncovers, or the near's side seen
+//    past it) one step from the farthest, taken when consistent (the background really seen there);
+//  - else the hole proper: the farthest's step lands on the near that hid that background when the frame was
+//    drawn (kFs takes it anyway: the near's border repeated in the hole, the "double"); instead the boundary
+//    between the nearest's step (on the background beside the near) and the farthest's (on the near) is found by
+//    halving it, and the background one depth texel past it is taken: the background next to the near stretched
+//    over the hole, as the two layers' far layer does, never a copy of the near.
+// Not moving (the eye where it was drawn), the line of sight starts at the drawn eye (A 0): every step lands on the
+// pixel's own place whatever the depth, so the search ends there at once (converged; the nearest's step is that
+// same place): each pixel takes its own colour, as the two layers' (kEdgeFs) do.
+// The window's plane rule and its mask, as kEdgeFs's. reprojection_edges 2 tints the searched pixels cyan and the
+// filled holes magenta.
+const char* kFineFs = R"(#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_color;
+uniform highp sampler2D u_depth;
+uniform vec4 u_tan;         // as kFs's
+uniform vec4 u_depthRect;
+uniform float u_eye;
+uniform float u_halfTexel;
+uniform int u_edges;        // 2: the searched pixels cyan, the filled holes magenta
+uniform vec3 u_rayA;        // as kFs's: the eye now, in the drawn eye's space
+uniform mat3 u_rayM;        // (gl_FragCoord.xy, 1) -> the pixel's direction in the drawn eye's space
+uniform int u_window;       // the window, as kFs's
+uniform vec4 u_winPlane;
+uniform vec3 u_winO;
+uniform mat3 u_winM;
+uniform vec2 u_winHalf;
+in vec2 v_uv;
+in vec2 v_g;
+in float v_bg;
+out vec4 o_color;
+vec3 tanDir(vec2 g) { return vec3(mix(u_tan.x, u_tan.y, g.x), mix(u_tan.z, u_tan.w, g.y), -1.0); }
+vec2 colorUv(vec2 g) { return vec2((u_eye + clamp(g.x, u_halfTexel, 1.0 - u_halfTexel)) * 0.5, g.y); }
+float sceneInv(vec2 g, float alpha) {  // as kFs's
+    ivec2 px = ivec2(int(u_depthRect.x) + clamp(int(g.x * u_depthRect.y), 0, int(u_depthRect.y) - 1),
+                     clamp(int((1.0 - g.y) * u_depthRect.z), 0, int(u_depthRect.z) - 1));
+    vec4 t = texelFetch(u_depth, px, 0);
+    float inv = (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0 * u_depthRect.w;
+    if (u_window != 0 && alpha < 0.5) {
+        vec3 dir = tanDir(g);
+        if (dot(u_winPlane.xyz, dir) - u_winPlane.w * inv <= 0.0) inv = max(dot(u_winPlane.xyz, dir) / u_winPlane.w, 0.0);
+    }
+    return inv;
+}
+float invDepth(vec2 g) {
+    return sceneInv(g, u_window != 0 ? textureLod(u_color, colorUv(g), 0.0).a : 1.0);
+}
+// one step (kFs's): the place where the line of sight is at inverse depth inv (ok false: not in front of the eye)
+vec2 stepFrom(float inv, vec3 b, vec2 g, out bool ok) {
+    float s = (-1.0 - u_rayA.z * inv) / b.z;
+    ok = s > 0.0;
+    if (!ok) return g;
+    vec2 tn = u_rayA.xy * inv + b.xy * s;
+    return clamp((tn - u_tan.xz) / (u_tan.yw - u_tan.xz), 0.0, 1.0);
+}
+bool consistent(vec2 p, float inv) { return abs(invDepth(p) - inv) < 0.1 * inv + 0.002; }  // (kFs's test)
+void main() {
+    vec2 g = v_g;
+    vec2 uv = v_uv;
+    int found = 0;  // 1: searched; 2: a hole filled with the background beside it
+    if (v_bg > 0.0) {
+        vec3 b = u_rayM * vec3(gl_FragCoord.xy, 1.0);
+        if (b.z < -1e-6) {
+            found = 1;
+            vec2 prev = g;
+            float invMin = 1e30, invMax = -1.0;
+            bool ok = true;
+            for (int k = 0; k < 3; k++) {
+                float inv = invDepth(g);
+                invMin = min(invMin, inv);
+                invMax = max(invMax, inv);
+                vec2 n = stepFrom(inv, b, g, ok);
+                if (!ok) break;
+                prev = g;
+                g = n;
+            }
+            vec2 texel = 1.0 / u_depthRect.yz;
+            bool converged = all(lessThanEqual(abs(g - prev), 1.5 * texel));
+            bool okN, okF;
+            vec2 gn = stepFrom(invMax, b, g, okN);
+            if (okN && consistent(gn, invMax)) {
+                g = gn;  // the nearest met, where it really is
+            } else if (!converged) {
+                vec2 gf = stepFrom(invMin, b, g, okF);
+                if (okF && consistent(gf, invMin)) {
+                    g = gf;  // the background, seen
+                } else if (okF && okN && invDepth(gn) <= 0.5 * (invMin + invMax)) {
+                    // the hole: the boundary between gn (the background beside the near) and gf (on the near),
+                    // its background side, then a depth texel further into the background (not the near's rim)
+                    float mid = 0.5 * (invMin + invMax);
+                    vec2 lo = gn, hi = gf;
+                    for (int k = 0; k < 4; k++) {
+                        vec2 m = 0.5 * (lo + hi);
+                        if (invDepth(m) <= mid) lo = m;
+                        else hi = m;
+                    }
+                    vec2 away = (gn - gf) * u_depthRect.yz;  // toward the background, in depth texels
+                    float len = length(away);
+                    vec2 past = lo + (len > 1e-6 ? away / len * texel : vec2(0.0));
+                    g = len > 1e-6 && invDepth(past) <= mid ? past : lo;
+                    found = 2;
+                } else if (okF) {
+                    g = gf;
+                }
+            }
+            uv = colorUv(g);
+        }
+    }
+    o_color = texture(u_color, uv);  // as the screen's swapchain has it (premultiplied by its alpha)
+    if (u_window != 0) {
+        // the window's mask done again for this pixel (as kFs's), by the depth where its colour was taken
+        float inv = sceneInv(g, o_color.a);
+        if (dot(u_winPlane.xyz, tanDir(g)) - u_winPlane.w * inv <= 0.0) {
+            vec3 d = u_winM * vec3(gl_FragCoord.xy, 1.0);
+            float t = -u_winO.z / d.z;
+            vec2 q = u_winO.xy + t * d.xy;
+            if (!(t > 0.0) || abs(q.x) > u_winHalf.x || abs(q.y) > u_winHalf.y) o_color = vec4(0.0);
+        }
+    }
+    if (u_edges == 2 && o_color.a > 0.0) {
+        if (found == 1) o_color.rgb = mix(o_color.rgb, vec3(0.0, 1.0, 1.0) * o_color.a, 0.35);
+        else if (found == 2) o_color.rgb = mix(o_color.rgb, vec3(1.0, 0.0, 1.0) * o_color.a, 0.35);
+    }
+}
+)";
+
 // a program from its two shaders (0: it did not link, logged as `what`)
 GLuint link(const char* vs, const char* fs, const char* what) {
     GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
@@ -910,7 +1059,8 @@ void dropEdges() {
     if (g.cellsTex) glDeleteTextures(1, &g.cellsTex);
     if (g.progEdge) glDeleteProgram(g.progEdge);
     if (g.progCells) glDeleteProgram(g.progCells);
-    g.cellsFbo = g.cellsTex = g.progEdge = g.progCells = 0;
+    if (g.progFine) glDeleteProgram(g.progFine);
+    g.cellsFbo = g.cellsTex = g.progEdge = g.progCells = g.progFine = 0;
     g.cellsW = g.cellsH = 0;
     if (g.timer && g.cellQueries[0]) glDeleteQueries(kQueries, g.cellQueries);
     for (GLuint& q : g.cellQueries) q = 0;
@@ -950,6 +1100,23 @@ bool initEdges() {
     if (g.timer) glGenQueries(kQueries, g.cellQueries);
     g.cellsDirty = true;
     rlog("the edges' programs made");
+    return true;
+}
+
+// The fine edges' program (reprojection_edge_mode 1), made the first time it is drawn (after initEdges: the cells
+// are theirs). False: the two layers from then on (logged).
+bool initFine() {
+    g.progFine = link(kEdgeVs, kFineFs, "the fine edges' program");
+    if (!g.progFine) {
+        g.fineFailed = true;
+        rlog("the fine edges cannot be drawn: the two layers instead");
+        return false;
+    }
+    g.fine = gridLocs(g.progFine);
+    glUniform1i(glGetUniformLocation(g.progFine, "u_cells"), 2);
+    glUniform1i(glGetUniformLocation(g.progFine, "u_pass"), 0);  // kEdgeVs's near layer, always
+    g.uFineEdges = glGetUniformLocation(g.progFine, "u_edges");
+    rlog("the fine edges' program made");
     return true;
 }
 
@@ -1151,10 +1318,12 @@ void maybeLog() {
     if (now - g.logAt < kLogEveryNs) return;
     const double secs = double(now - g.logAt) / 1e9;
     g.logAt = now;
-    // edges: as drawn (0 while refine is on or the edges' programs failed)
+    // edges: as drawn (0 while refine is on or the edges' programs failed); their mode, as drawn too
     const int edges = g.refine == 0 && !g.edgeFailed ? g.edges : 0;
-    char gridText[64];
-    snprintf(gridText, sizeof gridText, "%s grid %dx%d", g.grid.fine ? "fine" : "fixed", g.grid.nx, g.grid.ny);
+    const bool fine = edges > 0 && g.edgeMode == 1 && !g.fineFailed;
+    char gridText[96];
+    snprintf(gridText, sizeof gridText, "%s grid %dx%d, edge mode %s", g.grid.fine ? "fine" : "fixed", g.grid.nx,
+             g.grid.ny, edges == 0 ? "-" : fine ? "1 fine edges" : "0 cut (2.2)");
     if (g.gpuSamples > 0) {
         const double grid = double(g.gpuNs) / 1e6 / g.gpuSamples;
         rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
@@ -1165,9 +1334,10 @@ void maybeLog() {
         if (edges > 0 && g.cellGpuSamples > 0 && g.drawn > 0) {
             const double cells = double(g.cellGpuNs) / 1e6 / g.cellGpuSamples;
             const double perFrame = cells * g.cellRuns / g.drawn;
-            rlog("edges: GPU %.2f ms the near and far layers, %.2f ms the cells (%u times: %.2f ms a headset frame); "
+            rlog("edges (%s): GPU %.2f ms %s, %.2f ms the cells (%u times: %.2f ms a headset frame); "
                  "%.2f ms a headset frame in all",
-                 grid, cells, g.cellRuns, perFrame, grid + perFrame);
+                 fine ? "fine" : "cut", grid, fine ? "the grid with the fine edges" : "the near and far layers", cells,
+                 g.cellRuns, perFrame, grid + perFrame);
         }
     } else {
         rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
@@ -1190,7 +1360,7 @@ void init(const Egl& egl) {
 
 int mode() { return g.mode; }
 
-void configure(XrSession session, int m, int refine, int edges, int grid) {
+void configure(XrSession session, int m, int refine, int edges, int grid, int edgeMode) {
     (void)session;
     grid = std::clamp(grid, 0, 1);
     if (grid != g.gridMode) {
@@ -1216,6 +1386,13 @@ void configure(XrSession session, int m, int refine, int edges, int grid) {
                                             : "on, tinted (the near layer's edge cells cyan, the far layer magenta)",
                  edges > 0 && g.refine > 0 ? " (not while the refinement is on)" : "");
     }
+    edgeMode = std::clamp(edgeMode, 0, 1);
+    if (edgeMode != g.edgeMode) {
+        g.edgeMode = edgeMode;
+        if (m > 0)
+            rlog("edge mode %s", edgeMode == 0 ? "0 (cut: the near and far layers, as 2.2)"
+                                               : "1 (fine edges: each edge pixel along its line of sight)");
+    }
     m = std::clamp(m, 0, 2);
     if (m == g.mode) return;
     const bool wasOn = g.mode > 0;
@@ -1230,6 +1407,7 @@ void configure(XrSession session, int m, int refine, int edges, int grid) {
         if (m == 0) freeAll();
         g.failed = false;
         g.edgeFailed = false;
+        g.fineFailed = false;
         g.logAt = 0;
         g.gpuNs = g.cpuNs = 0;
         g.gpuSamples = g.drawn = g.fallbacks = g.captures = 0;
@@ -1355,6 +1533,9 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     ensureGrid(gridFor(int(g.depthW / 2), int(g.depthH)));
     // the depth edges in two layers (reprojection_edges; not with the refinement, which keeps the grid alone)
     const bool edges = g.edges > 0 && g.refine == 0 && !g.edgeFailed && (g.progEdge || initEdges()) && ensureCells();
+    // the fine edges (reprojection_edge_mode 1) over the same cells instead of the two layers; with 0 nothing of
+    // theirs is made nor drawn
+    const bool fine = edges && g.edgeMode == 1 && !g.fineFailed && (g.progFine || initFine());
     if (!ensureOutput(session, 2 * g.eyeW, g.eyeH, srgb)) {
         fail("the swapchain");
         return false;
@@ -1426,7 +1607,7 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
                     out[c * 3 + r] = v;
                 }
         };
-        if (g.refine > 0) {
+        if (g.refine > 0 || fine) {
             const M4 so = mul(viewOf(drawn[eye]), fromPose(outPose));
             rayMatrix(so, u.rayM);
             u.rayA[0] = so.m[0][3];
@@ -1516,18 +1697,18 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);  // outside the grid: nothing (transparent)
     glClearDepthf(1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glUseProgram(edges ? g.progEdge : g.prog);
+    glUseProgram(fine ? g.progFine : edges ? g.progEdge : g.prog);
     glBindVertexArray(g.vao);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g.depthTex);
     if (edges) {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, g.cellsTex);
-        glUniform1i(g.uEdges, g.edges);
+        glUniform1i(fine ? g.uFineEdges : g.uEdges, g.edges);
     }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g.colorTex);
-    const GridLocs& L = edges ? g.edge : g.base;
+    const GridLocs& L = fine ? g.fine : edges ? g.edge : g.base;
     setGridShape(L.shape);
     for (int eye = 0; eye < 2; eye++) {
         const EyeUniforms& u = eu[eye];
@@ -1537,7 +1718,7 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         glUniform1f(L.eye, float(eye));
         glUniform1f(L.halfTexel, 0.5f / float(g.eyeW));
         glUniform1i(L.refine, g.refine);
-        if (g.refine > 0) {
+        if (g.refine > 0 || fine) {
             glUniformMatrix3fv(L.rayM, 1, GL_FALSE, u.rayM);
             glUniform3f(L.rayA, u.rayA[0], u.rayA[1], u.rayA[2]);
         }
@@ -1550,6 +1731,9 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         }
         glViewport(GLint(eye * g.eyeW), 0, GLsizei(g.eyeW), GLsizei(g.eyeH));
         if (!edges) {
+            glDrawElements(GL_TRIANGLES, g.indexCount, g.indexType, nullptr);
+        } else if (fine) {
+            // the near layer's sheet once, in the whole depth range (no far layer: the search fills the holes)
             glDrawElements(GL_TRIANGLES, g.indexCount, g.indexType, nullptr);
         } else {
             // the near layer in the depth range's front half, then the far layer in its back half: the near always
