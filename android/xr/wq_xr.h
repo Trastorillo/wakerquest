@@ -98,6 +98,8 @@ typedef struct WqXrTable {
     // the seconds under the low fps for a step down and over the high one for a step up, and the fps
     // under which a step down is two
     float dynresDownS, dynresUpS, dynresDrop2Fps;
+    // 2.4.1: the lowest lines it may go to when dynres_min of the mode's are more (xr.ini dynres_floor_lines)
+    int dynresFloorLines;
     // the thermal cap on the same lines (xr.ini thermal_dynres, pc_vr_dynres.cpp; on by default, with or
     // without dynres): on; the thermal headroom over which it goes down and under which it may come back
     // up (1 = severe throttling), and the lowest fraction of the mode's lines it may go to

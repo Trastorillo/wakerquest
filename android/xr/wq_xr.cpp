@@ -100,6 +100,11 @@ constexpr float kScreenCamMax = 5.0f;   // screen_cam_depth: the game camera mov
 constexpr uint64_t kDpadLeastNs = 100000000ull;  // a D-pad press lasts at least this, for the game to see it
 constexpr int kWindowMinLines = 648;
 constexpr int kWindowStep = 54;
+// 2.4.1: the window's resolution never over 1296 lines (1.20): at 1620 the GPU stayed at 99% with the
+// dynamic resolution at its floor (1134 lines) and 5-12 fps; at 1080 it holds 756-864. window_resolution
+// over it (and resolution's, for a file without the key) is drawn at this, and 0 (the headset's own, 2208
+// lines) too; not the immersive mode's
+constexpr int kWindowResolutionMax = 1296;
 
 // The defaults (fase 2): the values Trasto plays with (his xr.ini of 1.0.8-fase1; of 2-11-2026 since 1.1.4:
 // the window mode), the places included but the bubble's turn and the ambience's place. 2.2: his resolutions
@@ -144,7 +149,8 @@ struct Settings {
     // 864 and 918: the flat screen the sharpest).
     int resolution = 1404;        // 1.30 of 1080 lines (the menu's scale); 1.1.9: the flat screen holds more than 972
     int stereoResolution = -1;    // the 3D draws every frame twice: 972 (0.90) in a new file
-    int windowResolution = -1;    // the window draws a wider view per eye: 864 (0.80) in a new file
+    int windowResolution = -1;    // the window draws a wider view per eye: 864 (0.80) in a new file; 2.4.1: at most
+                                  // kWindowResolutionMax (1296, 1.20; 0 too)
     int dioramaResolution = -1;   // the bubble's own (resolution's while the file has none; 918 in a new file)
     // 2.2: the window at window_resolution whatever its width (only the dynamic resolution lowers it); 1 =
     // fewer lines past kWindowRefWidth (windowLines), as up to 2.1.1: the player saw two resolutions only,
@@ -252,7 +258,9 @@ struct Settings {
     // tenth of them) when the game stays under dynres_low_fps for dynres_down_s (1 s; 2.2: 3 s before,
     // and only once the vegetation's adaptive distance was at vegetation_min), two at once under
     // dynres_drop2_fps (20), and up one when it holds dynres_high_fps for dynres_up_s (10 s; longer after
-    // a step up that did not hold); never under dynres_min of them
+    // a step up that did not hold); never under dynres_min of them. 2.4.1: or under dynres_floor_lines when
+    // dynres_min of the mode's lines is more than those (the floor is the lower of the two: 1620 lines go
+    // down to 756, not 1134); never over the mode's lines
     bool dynres = true;
     float dynresLowFps = 27.0f;
     float dynresHighFps = 29.5f;
@@ -260,6 +268,7 @@ struct Settings {
     float dynresDownS = 1.0f;
     float dynresUpS = 10.0f;
     float dynresDrop2Fps = 20.0f;
+    int dynresFloorLines = 756;  // 2.4.1 (480-1080)
     // 2.2: the thermal cap (pc_vr_dynres.cpp, on by default, with or without dynres): the headset's thermal
     // headroom (AThermal, a 10 s forecast; 1 = severe throttling) over thermal_headroom_high, or its thermal
     // status at moderate or worse, takes the mode's lines down a step (a tenth), another every 20 s while it
@@ -353,8 +362,8 @@ const char kDefaultSettings[] =
     "bow_stereo_strength = 0.009\n"
     "# the game's internal height in pixels per mode (864, 918, 1080, 1404...), applied when the mode or\n"
     "# the 3D changes: resolution = the giant screen, diorama_resolution = the bubble (resolution's while\n"
-    "# it is not here), stereo_resolution = the giant screen in 3D, window_resolution = the window. The\n"
-    "# options menu's Resolucion sets the current mode's.\n"
+    "# it is not here), stereo_resolution = the giant screen in 3D, window_resolution = the window (at most\n"
+    "# 1296, 1.20: more, or 0, is drawn at 1296). The options menu's Resolucion sets the current mode's.\n"
     "resolution = 1404\n"
     "stereo_resolution = 972\n"
     "window_resolution = 864\n"
@@ -429,7 +438,8 @@ const char kDefaultSettings[] =
     "# dynres 1 = the resolution follows the frame rate (with the vegetation's, not after it): one step down\n"
     "# (a tenth of the mode's lines) when the game stays under dynres_low_fps for dynres_down_s seconds (1-10;\n"
     "# averages of 1 s), two at once under dynres_drop2_fps, one up when it holds dynres_high_fps for\n"
-    "# dynres_up_s seconds (3-60); never under dynres_min of the mode's resolution (0.5-1). The fps are for\n"
+    "# dynres_up_s seconds (3-60); never under dynres_min of the mode's resolution (0.5-1), or, when that is\n"
+    "# more than dynres_floor_lines lines (480-1080), under those (1620 lines go down to 756). The fps are for\n"
     "# 30 fps (doubled with the 60 fps mode). The resolutions above stay the top.\n"
     "dynres = 1\n"
     "dynres_low_fps = 27\n"
@@ -438,6 +448,7 @@ const char kDefaultSettings[] =
     "dynres_down_s = 1\n"
     "dynres_up_s = 10\n"
     "dynres_drop2_fps = 20\n"
+    "dynres_floor_lines = 756\n"
     "# thermal_dynres 1 = the resolution follows the headset's heat too (with dynres on or off): one step down\n"
     "# when the thermal headroom (a 10 s forecast; 1 = severe throttling) goes over thermal_headroom_high or\n"
     "# the thermal status is moderate or worse, another every 20 s while it stays hot, never under thermal_min\n"
@@ -532,7 +543,7 @@ const PresetKey kPresetKeys[] = {
     {"resolution", {"864", "1080", "1512"}},
     {"stereo_resolution", {"756", "918", "756"}},  // maximo: 3D at 1404 lines kept the GPU at 99%
     {"diorama_resolution", {"864", "1080", "1512"}},
-    {"window_resolution", {"756", "864", "1404"}},
+    {"window_resolution", {"756", "864", "1296"}},  // 2.4.1: at most 1296 (1404 before)
     {"bubble_span", {"25", "30", "40"}},
     {"window_draw_distance", {"250", "300", "800"}},
     {"npc_draw_distance", {"10", "10", "90"}},
@@ -586,7 +597,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "resolution")) s.resolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
     else if (!strcmp(key, "diorama_resolution")) s.dioramaResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
     else if (!strcmp(key, "stereo_resolution")) s.stereoResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
-    else if (!strcmp(key, "window_resolution")) s.windowResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
+    else if (!strcmp(key, "window_resolution")) s.windowResolution = f <= 0.0f ? kWindowResolutionMax : int(clampf(f, 480.0f, float(kWindowResolutionMax)));
     else if (!strcmp(key, "window_res_by_size")) s.windowResBySize = on;
     else if (!strcmp(key, "cpu_low")) s.cpuLow = on;
     else if (!strcmp(key, "mode")) {
@@ -630,6 +641,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "dynres_down_s")) s.dynresDownS = clampf(f, 1.0f, 10.0f);
     else if (!strcmp(key, "dynres_up_s")) s.dynresUpS = clampf(f, 3.0f, 60.0f);
     else if (!strcmp(key, "dynres_drop2_fps")) s.dynresDrop2Fps = clampf(f, 5.0f, 30.0f);
+    else if (!strcmp(key, "dynres_floor_lines")) s.dynresFloorLines = int(clampf(f, 480.0f, 1080.0f));
     else if (!strcmp(key, "thermal_dynres")) s.thermalDynres = on;
     else if (!strcmp(key, "thermal_headroom_high")) s.thermalHeadroomHigh = clampf(f, 0.3f, 1.5f);
     else if (!strcmp(key, "thermal_headroom_low")) s.thermalHeadroomLow = clampf(f, 0.1f, 1.4f);
@@ -775,6 +787,9 @@ int resolutionOf(const Settings& s, const char* key) {
                   : !strcmp(key, "stereo_resolution") ? s.stereoResolution
                   : !strcmp(key, "diorama_resolution") ? s.dioramaResolution
                                                       : s.resolution;
+    // the window without a key of its own: resolution's, at most kWindowResolutionMax as its own is
+    if (v < 0 && !strcmp(key, "window_resolution") && (s.resolution <= 0 || s.resolution > kWindowResolutionMax))
+        return kWindowResolutionMax;
     return v < 0 ? s.resolution : v;
 }
 int activeResolution(const Settings& s) { return resolutionOf(s, activeResolutionKey(s)); }
@@ -841,6 +856,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "dynres_down_s")) return num(s.dynresDownS);
     if (!strcmp(key, "dynres_up_s")) return num(s.dynresUpS);
     if (!strcmp(key, "dynres_drop2_fps")) return num(s.dynresDrop2Fps);
+    if (!strcmp(key, "dynres_floor_lines")) return num(float(s.dynresFloorLines));
     if (!strcmp(key, "thermal_dynres")) return flag(s.thermalDynres);
     if (!strcmp(key, "thermal_headroom_high")) return num(s.thermalHeadroomHigh);
     if (!strcmp(key, "thermal_headroom_low")) return num(s.thermalHeadroomLow);
@@ -1228,6 +1244,9 @@ void readSettings(bool force) {
     if (!f) return;
     Settings next;
     char line[256];
+    // 2.4.1: window_resolution over kWindowResolutionMax, or 0 (the headset's own), in the file (the last one counts)
+    bool windowCapped = false;
+    float windowAsked = 0.0f;
     while (fgets(line, sizeof line, f)) {
         char* eq = strchr(line, '=');
         if (!eq || line[0] == '#') continue;
@@ -1239,9 +1258,16 @@ void readSettings(bool force) {
         while (*v == ' ' || *v == '\t') v++;
         for (char* c = v + strlen(v) - 1; c >= v && (*c == '\n' || *c == '\r' || *c == ' ' || *c == '\t'); c--)
             *c = 0;
+        if (!strcmp(key, "window_resolution")) {
+            windowAsked = (float)atof(v);
+            windowCapped = windowAsked > float(kWindowResolutionMax) || windowAsked <= 0.0f;
+        }
         applySetting(next, key, v);
     }
     fclose(f);
+    if (windowCapped)
+        xrlog("settings: window_resolution %.0f%s, capped to %d", windowAsked,
+              windowAsked <= 0.0f ? " (the headset's own)" : "", kWindowResolutionMax);
     const bool refreshChanged = activeRefresh(next) != activeRefresh(s.settings);  // (1.1.9: the mode's too)
     s.settings = next;
     {
@@ -5235,6 +5261,7 @@ extern "C" void wq_xr_table(WqXrTable* out) {
     out->dynresUpS = st.dynresUpS;
     // two steps only under the low threshold
     out->dynresDrop2Fps = std::min(st.dynresDrop2Fps, st.dynresLowFps);
+    out->dynresFloorLines = st.dynresFloorLines;
     out->thermalDynres = st.thermalDynres;
     // the low threshold kept under the high one (a dead band of 0.05 at least)
     out->thermalHeadroomHigh = st.thermalHeadroomHigh;

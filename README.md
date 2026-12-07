@@ -19,6 +19,15 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.4.1
+
+- **Resolución de la ventana con tope de 1,20 (1296 líneas).** Por encima de eso la GPU de las gafas no llega y el
+  juego se traba. Un valor mayor en `xr.ini`, o `0`, se recorta a 1296 al leerlo.
+- **La resolución dinámica ya no se atasca:** antes no bajaba del 70 % de la resolución elegida; ahora puede seguir
+  bajando hasta unas 756 líneas (`dynres_floor_lines` en `xr.ini`). La subida no cambia.
+- **Consejo:** deja la ventana a 72 Hz (pestaña Ventana, Frecuencia). A 90 Hz las gafas pintan más veces la
+  ventana y le quitan GPU al juego.
+
 ### Novedades de la 2.4
 
 - **Bordes finos en la reproyección (por defecto):** al mover la cabeza, el borde de lo cercano se busca píxel a
@@ -334,6 +343,10 @@ background. With your head still, the picture is the same as 2.0's. It is not pe
 depth's resolution (a bit stepped) and big gaps are filled with stretched background. It costs a little more
 GPU than 2.0 (over 1 ms a refresh in our tests); if you notice stutter, `reprojection_edges = 0` in `xr.ini`
 goes back to 2.0 (`2` = diagnostics, tints the detected edges).
+
+New in 2.4.1: the window's resolution is capped at 1.20 (1296 lines), since above that the headset's GPU cannot keep
+up; dynamic resolution can now go on down to about 756 lines (`dynres_floor_lines`) instead of stopping at 70 % of
+the chosen resolution. Tip: keep the window at 72 Hz; 90 Hz takes GPU away from the game.
 
 New in 2.4: fine reprojection edges, on by default: as you move your head, near outlines are found pixel by pixel
 instead of being cut by cells, so they look sharper and less stepped (*Reprojection edges: Cut (2.2)* in the

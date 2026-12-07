@@ -110,6 +110,8 @@ const Option kResolution[] = {{"540", {"0,50", "0.50"}},   {"648", {"0,60", "0.6
                               {"1080", {"1,00", "1.00"}},  {"1188", {"1,10", "1.10"}},  {"1296", {"1,20", "1.20"}},
                               {"1404", {"1,30", "1.30"}},  {"1512", {"1,40", "1.40"}},  {"1620", {"1,50", "1.50"}},
                               {"1728", {"1,60", "1.60"}},  {"1944", {"1,80", "1.80"}},  {"2160", {"2,00", "2.00"}}};
+// 2.4.1: the window's row stops at 1,20 (1296 lines, wq_xr.cpp kWindowResolutionMax): kResolution's first ones
+constexpr int kWindowResolutionCount = 9;
 // the Rendimiento preset (wq_xr.cpp kPresetKeys): every mode's refresh and resolution, the CPU, the bubble's
 // world, the window's horizon, the characters' distance, set at once when one is chosen; personal = the values
 // chosen by hand
@@ -285,8 +287,9 @@ const Item kWindow[] = {
       "À sa place et sa taille (ou clic du stick en le tenant)"},
      kButton},
     {kXr, "window_resolution", {"Resolución", "Resolution", "Résolution"},
-     {"La de Ventana; 1,00 = 1080 líneas", "The window's; 1.00 = 1080 lines", "Celle de la fenêtre ; 1,00 = 1080 lignes"},
-     kStepper, OPTS(kResolution)},
+     {"La de Ventana; máx. 1,20; 1,00 = 1080 líneas", "The window's; max. 1.20; 1.00 = 1080 lines",
+      "Celle de la fenêtre ; max. 1,20 ; 1,00 = 1080 lignes"},
+     kStepper, kResolution, kWindowResolutionCount},
     {kXr, "window_refresh", {"Frecuencia", "Refresh rate", "Fréquence"},
      {"La de Ventana; 90 Hz: más fluido", "The window's; 90 Hz: smoother",
       "Celle de la fenêtre ; 90 Hz : plus fluide"},

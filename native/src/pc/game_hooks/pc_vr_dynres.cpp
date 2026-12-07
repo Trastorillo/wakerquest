@@ -27,6 +27,10 @@
 //   reading: the CPU is the limit, many characters, Windfall) holds further steps down for 30 s: lower
 //   lines would not help. With the GPU at its limit it goes on down to dynres_min.
 // - Never under dynres_min (0.7) of the mode's lines, nor over them: xr.ini's resolutions are the top.
+//   2.4.1: when dynres_min of them is more than dynres_floor_lines (756), it goes on down past it, a tenth
+//   at a time as before, to dynres_floor_lines (the last step to those lines exactly): the floor is the
+//   lower of the two. 1620 lines: 1134, 972, 810, 756 (1134 before); 1512: ... 907, 756; 1404: ... 842,
+//   756; 1080 (0.7 = 756) and 918 (643) as before. The thermal cap's steps are not floored so.
 // - 2.2: beside the vegetation's adaptive distance (pc_veg_distance.cpp), in every mode: up to 2.1.1 a
 //   step down waited until it was at vegetation_min, which took seconds of plants going while the game
 //   showed 19-22 fps; fewer plants help only where there are plants, fewer lines everywhere the GPU is
@@ -79,7 +83,8 @@ extern "C" int pc_fps60_test(void); // pc_frame.cpp: the 60 fps mode is on
 
 namespace {
 
-constexpr float kFactors[] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f};
+// 2.4.1: down to 0.2 for dynres_floor_lines (dynresFloor); dynres_min and thermal_min stop at 0.5
+constexpr float kFactors[] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3f, 0.2f};
 constexpr int kLevels = (int)(sizeof(kFactors) / sizeof(kFactors[0]));
 constexpr uint64_t kSecondNs = 1000000000ull;
 constexpr uint64_t kLongFrameNs = 250000000ull;  // a frame this long is a load or a hitch: not counted
@@ -135,6 +140,31 @@ int floorLevelOf(float minFraction) {
     int level = 0;
     while (level + 1 < kLevels && kFactors[level + 1] >= minFraction - 0.001f) level++;
     return level;
+}
+
+// 2.4.1: the dynamic resolution's floor for `lines`: its lowest level, and in *floorLines the lines that
+// level is drawn with (0: as linesAt, as before). dynres_min's level when its lines are at
+// dynres_floor_lines or under (nothing changes from 2.4); else the steps go on past it to the first one at
+// dynres_floor_lines or under, drawn at dynres_floor_lines.
+int dynresFloor(const WqXrTable& table, int lines, int* floorLines) {
+    const int minLevel = floorLevelOf(table.dynresMin);
+    const int floor = (std::max(table.dynresFloorLines, 360) / 2) * 2;  // even lines, as linesAt's
+    *floorLines = 0;
+    if (lines <= 0 || linesAt(lines, minLevel) <= floor) return minLevel;
+    int level = minLevel;
+    while (level + 1 < kLevels && linesAt(lines, level) > floor) level++;
+    if (linesAt(lines, level) <= floor) *floorLines = floor;
+    return level;
+}
+
+// The dynamic resolution's lines at `level` (the floor's past dynres_min's level)
+int dynresLinesAt(int lines, int level, int floorLines) {
+    return level == 0 ? lines : std::max(linesAt(lines, level), floorLines);
+}
+
+// The lines drawn: the lower of the two caps, the dynamic resolution's and the thermal one's
+int drawnLines(int lines, int level, int therm, int floorLines) {
+    return std::min(dynresLinesAt(lines, level, floorLines), linesAt(lines, therm));
 }
 
 // ---- The thermal cap -----------------------------------------------------------------------------
@@ -330,15 +360,15 @@ int thermalLevel(const WqXrTable& table, int lines) {
 }
 
 // The dynamic resolution's level (0 when off), with the thermal cap's level `therm` in effect
-int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int therm) {
+int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int therm, int floorLevel, int floorLines) {
     const unsigned downWindows = (unsigned)std::max(1L, std::lround(table.dynresDownS));
     const unsigned upWindows = (unsigned)std::max(1L, std::lround(table.dynresUpS));
     if (table.dynres != s.on) {
         s.on = table.dynres;
         pc::writef(STDERR_FILENO, "[vr] dynres: %s (the frames the headset shows: down under %.1f fps for %u s, "
-                   "two steps under %.1f, up at %.1f for %u s, down to %.2f)\n",
+                   "two steps under %.1f, up at %.1f for %u s, down to %.2f of the lines or %d, the lower)\n",
                    s.on ? "on" : "off", table.dynresLowFps, downWindows, table.dynresDrop2Fps,
-                   table.dynresHighFps, upWindows, table.dynresMin);
+                   table.dynresHighFps, upWindows, table.dynresMin, table.dynresFloorLines);
         s.level = 0;
         s.upWait = upWindows;
         resetCount();
@@ -357,8 +387,8 @@ int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int ther
         s.fpsBeforeDown = 0.0f;
         resetCount();
     }
-    const int floorLevel = floorLevelOf(table.dynresMin);  // the lowest level dynres_min allows
-    if (s.level > floorLevel) s.level = floorLevel;  // dynres_min raised meanwhile
+    // floorLevel (dynresFloor): the lowest level dynres_min and dynres_floor_lines allow
+    if (s.level > floorLevel) s.level = floorLevel;  // dynres_min or dynres_floor_lines raised meanwhile
 
     WqXrHead head;
     if (idle || !wq_xr_head(&head)) {
@@ -474,10 +504,13 @@ int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int ther
         s.upNs = now;
     }
     if (next != s.level) {
+        const int to = drawnLines(lines, next, therm, floorLines);
         pc::writef(STDERR_FILENO, "[vr] dynres: %.1f fps (%s; game %.1f, shown %.1f, GPU %.0f%%): %d -> %d lines "
-                   "(%.2f of %d)%s\n", fps, why, gameFps, shownFps, busy,
-                   linesAt(lines, std::max(s.level, therm)), linesAt(lines, std::max(next, therm)),
-                   kFactors[std::max(next, therm)], lines,
+                   "(%.2f of %d)%s%s\n", fps, why, gameFps, shownFps, busy,
+                   drawnLines(lines, s.level, therm, floorLines), to, (float)to / (float)lines, lines,
+                   next == floorLevel && next > s.level ? (floorLines > 0 ? "; the floor (dynres_floor_lines)"
+                                                                          : "; the floor (dynres_min)")
+                                                        : "",
                    next < s.level ? "" : s.upWait > upWindows ? "; next step up after a longer wait" : "");
         s.level = next;
         s.changeNs = now;
@@ -502,15 +535,21 @@ int pc_vr_dynres_lines(int lines, int base, bool idle) {
     const int thermNow = lines > 0 ? thermalLevel(table, lines) : 0;
     if (!idle || !table.thermalDynres) thermHeld = thermNow;
     const int therm = thermHeld;
-    const int level = std::max(dynresLevel(table, lines, base, idle, therm), therm);
-    static int drawn = 0;
-    if (level != drawn) {
+    int floorLines = 0;
+    const int floorLevel = dynresFloor(table, lines, &floorLines);
+    const int level = dynresLevel(table, lines, base, idle, therm, floorLevel, floorLines);
+    if (lines <= 0) return lines;
+    // 2.4.1: by lines, not levels: the dynamic resolution's last step may be drawn at dynres_floor_lines
+    const int out = drawnLines(lines, level, therm, floorLines);
+    static int drawnFrom = 0, drawn = 0;
+    if (lines == drawnFrom && out != drawn) {
         // any step resizes the EFB (the thermal cap's too): its hitch is not counted
         s.changeNs = pc::monotonicNs();
         s.lastNs = 0;
-        drawn = level;
     }
-    return lines > 0 ? linesAt(lines, level) : lines;
+    drawnFrom = lines;
+    drawn = out;
+    return out;
 #else
     (void)base;
     (void)idle;
