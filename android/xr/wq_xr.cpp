@@ -266,9 +266,6 @@ struct Settings {
     // stays so, never under thermal_min of them; under thermal_headroom_low for 60 s, a step back up.
     // The lower of the two caps (dynres's, this) is the one drawn.
     bool thermalDynres = true;
-    // Meta Quest Super Resolution (XR_FB_composition_layer_settings): the compositor upscales and sharpens the
-    // window's, the model's and the immersive mode's eye pictures
-    bool superResolution = true;
     float thermalHeadroomHigh = 0.85f;
     float thermalHeadroomLow = 0.7f;
     float thermalMin = 0.6f;
@@ -296,8 +293,14 @@ struct Settings {
     // reprojection_grid: 1 the fine grid (a vertex every 3 texels of the eye's depth, on their centres), 0 the fixed
     // 160 x 90 one (as 2.1)
     int reprojectionGrid = 1;
+    // reprojection_edge_mode (with reprojection_edges on): 0 the cut, the near and far layers (as 2.2); 1 the fine
+    // edges, each edge pixel found along its line of sight in the depth (wq_reproj.cpp kFineFs). Its default is
+    // WQR_EDGE_MODE_DEFAULT (wq_reproj.h), kDefaultSettings's too
+    int reprojectionEdgeMode = WQR_EDGE_MODE_DEFAULT;
 };
 
+#define WQR_STRINGIFY_(x) #x
+#define WQR_STRINGIFY(x) WQR_STRINGIFY_(x)
 const char kDefaultSettings[] =
     "# WakerQuest: the screen in the headset. Read again while playing.\n"
     "# The controllers: left grip + Y opens and closes the settings panel (and closes the game's options\n"
@@ -441,9 +444,6 @@ const char kDefaultSettings[] =
     "# of the mode's resolution (0.5-1); one step up after 60 s under thermal_headroom_low. With dynres, the\n"
     "# lower of the two is drawn.\n"
     "thermal_dynres = 1\n"
-    "# super_resolution 1 = Meta Quest Super Resolution: the headset sharpens the window's, the model's and the\n"
-    "# immersive mode's pictures (a little more GPU in the compositor)\n"
-    "super_resolution = 1\n"
     "thermal_headroom_high = 0.85\n"
     "thermal_headroom_low = 0.7\n"
     "thermal_min = 0.6\n"
@@ -511,7 +511,11 @@ const char kDefaultSettings[] =
     "reprojection_edges = 1\n"
     "# reprojection_grid 1 = the reprojection's grid as fine as the game's depth (no grid seen at lower\n"
     "# resolutions); 0 = the fixed grid of 2.1.\n"
-    "reprojection_grid = 1\n";
+    "reprojection_grid = 1\n"
+    "# reprojection_edge_mode (with reprojection_edges): 1 = fine edges (each pixel at a near thing's edge found\n"
+    "# along its line of sight in the game's depth: sharp, the gap behind it filled with the background); 0 = the\n"
+    "# cut of 2.2 (the near thing cut out and moved over the background).\n"
+    "reprojection_edge_mode = " WQR_STRINGIFY(WQR_EDGE_MODE_DEFAULT) "\n";
 
 // The Rendimiento presets (perf_preset): the keys each sets when chosen, in xr.ini's form.
 const char* const kPresetNames[] = {"personal", "ahorro", "equilibrado", "maximo"};
@@ -627,7 +631,6 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "dynres_up_s")) s.dynresUpS = clampf(f, 3.0f, 60.0f);
     else if (!strcmp(key, "dynres_drop2_fps")) s.dynresDrop2Fps = clampf(f, 5.0f, 30.0f);
     else if (!strcmp(key, "thermal_dynres")) s.thermalDynres = on;
-    else if (!strcmp(key, "super_resolution")) s.superResolution = on;
     else if (!strcmp(key, "thermal_headroom_high")) s.thermalHeadroomHigh = clampf(f, 0.3f, 1.5f);
     else if (!strcmp(key, "thermal_headroom_low")) s.thermalHeadroomLow = clampf(f, 0.1f, 1.4f);
     else if (!strcmp(key, "thermal_min")) s.thermalMin = clampf(f, 0.5f, 1.0f);
@@ -675,6 +678,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "reprojection_refine")) s.reprojectionRefine = !on ? 0 : f >= 3.0f ? 3 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_edges")) s.reprojectionEdges = !on ? 0 : f >= 2.0f ? 2 : 1;
     else if (!strcmp(key, "reprojection_grid")) s.reprojectionGrid = on ? 1 : 0;
+    else if (!strcmp(key, "reprojection_edge_mode")) s.reprojectionEdgeMode = on ? 1 : 0;
     else if (!strcmp(key, "window_hud_scale")) s.windowHudScale = clampf(f, 0.2f, 5.0f);
     else if (!strcmp(key, "window_hud_move")) s.windowHudMove = on;
     else if (!strcmp(key, "window_hud_pose")) {
@@ -838,7 +842,6 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "dynres_up_s")) return num(s.dynresUpS);
     if (!strcmp(key, "dynres_drop2_fps")) return num(s.dynresDrop2Fps);
     if (!strcmp(key, "thermal_dynres")) return flag(s.thermalDynres);
-    if (!strcmp(key, "super_resolution")) return flag(s.superResolution);
     if (!strcmp(key, "thermal_headroom_high")) return num(s.thermalHeadroomHigh);
     if (!strcmp(key, "thermal_headroom_low")) return num(s.thermalHeadroomLow);
     if (!strcmp(key, "thermal_min")) return num(s.thermalMin);
@@ -903,6 +906,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "reprojection_refine")) return s.reprojectionRefine >= 2 ? std::to_string(s.reprojectionRefine) : flag(s.reprojectionRefine > 0);
     if (!strcmp(key, "reprojection_edges")) return s.reprojectionEdges == 2 ? "2" : flag(s.reprojectionEdges > 0);
     if (!strcmp(key, "reprojection_grid")) return flag(s.reprojectionGrid > 0);
+    if (!strcmp(key, "reprojection_edge_mode")) return flag(s.reprojectionEdgeMode > 0);
     return std::string();
 }
 
@@ -1084,7 +1088,6 @@ struct Xr {
     uint64_t menuCloseUntil = 0;  // ns: the game's options menu closed by left grip + Y (its L+R+Z held until then)
     bool hasPerf = false;
     int perfApplied = -1;
-    bool hasLayerSettings = false;  // XR_FB_composition_layer_settings (Super Resolution)
     // the controllers' profiles the runtime lists (1.1.1): Quest 3 / 3S's Touch Plus, the Touch Pro
     bool hasTouchPlus = false, hasTouchPro = false;
     // the GPU's load (pollGpuBusy): the runtime's counter (XR_META_performance_metrics), else kgsl's
@@ -1316,8 +1319,6 @@ bool initInstance() {
         }
     s.hasPerf = hasExtension(exts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
     if (s.hasPerf) enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
-    s.hasLayerSettings = hasExtension(exts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
-    if (s.hasLayerSettings) enable.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
     s.hasPerfMetrics = hasExtension(exts, XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
     if (s.hasPerfMetrics) enable.push_back(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
     // the controllers' own profiles (1.1.1), asked for only when listed: Quest 3 and 3S's Touch Plus
@@ -3819,9 +3820,9 @@ void hostResetPanels() {
     hostSet("window_hud_scale", "1");
 }
 
-// The Acerca de tab (wq_panel.cpp): the APK's version and the update check, both WakerQuestActivity's
-// (Java: the request to GitHub on a thread of its own; it only reads, nothing is downloaded). On the
-// layer's thread, attached to the VM (threadMain).
+// The Acerca de tab (wq_panel.cpp): the APK's version and the update, both WakerQuestActivity's (Java,
+// Updater.java: GitHub's releases, the APK's download and the system's installer, each on a thread of its
+// own and only when the panel asks). On the layer's thread, attached to the VM (threadMain).
 std::string activityString(const char* method) {
     JNIEnv* env = nullptr;
     if (!s.vm || !s.activity || s.vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return std::string();
@@ -3874,20 +3875,33 @@ std::string hostInfo(const char* key) {
     }
     return std::string();
 }
-void hostCheckUpdate() {
+void hostUpdateStep(const char* step) {
     JNIEnv* env = nullptr;
     if (!s.vm || !s.activity || s.vm->GetEnv((void**)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+    const char* method = !strcmp(step, "download") ? "downloadUpdate"
+                         : !strcmp(step, "install") ? "installUpdate"
+                                                     : "checkForUpdate";
+    if (!strcmp(step, "install")) {
+        // the installer replaces this APK and ends the process: xr.ini on the disk first (it is written at
+        // every change, wq_xr_set; here only flushed to the storage)
+        const int fd = open(s.settingsPath, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            fsync(fd);
+            close(fd);
+        }
+        xrlog("update: xr.ini flushed before the installer");
+    }
     jclass cls = env->GetObjectClass(s.activity);
-    const jmethodID m = env->GetMethodID(cls, "checkForUpdate", "()V");
+    const jmethodID m = env->GetMethodID(cls, method, "()V");
     env->DeleteLocalRef(cls);
     if (!m) {
         env->ExceptionClear();
-        xrlog("update check: not in this APK");
+        xrlog("update: %s not in this APK", method);
         return;
     }
     env->CallVoidMethod(s.activity, m);
     if (env->ExceptionCheck()) env->ExceptionClear();
-    xrlog("update check: asked (GitHub, Trastorillo/wakerquest)");
+    xrlog("update: %s asked (GitHub, Trastorillo/wakerquest)", step);
 }
 
 // ---- Head poses (the diorama) ----------------------------------------------------------------------
@@ -4430,8 +4444,8 @@ void runFrame() {
         s_refreshDirty = false;
         setRefreshRate();
     }
-    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine,
-                   s.settings.reprojectionEdges, s.settings.reprojectionGrid);  // (only acts when it changes)
+    wqr::configure(s.session, s.settings.reprojection, s.settings.reprojectionRefine, s.settings.reprojectionEdges,
+                   s.settings.reprojectionGrid, s.settings.reprojectionEdgeMode);  // (only acts when it changes)
     updatePerformance();
     pollGpuBusy();
     updateScreenStereo();
@@ -4545,12 +4559,6 @@ void runFrame() {
         proj.space = s.space;
         proj.viewCount = 2;
         proj.views = projViews;
-        // Meta Quest Super Resolution (super_resolution): the compositor upscales and sharpens the eye pictures
-        static XrCompositionLayerSettingsFB superRes{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-        if (s.hasLayerSettings && s.settings.superResolution) {
-            superRes.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
-            proj.next = &superRes;
-        }
         // the eyes carry the table's mask in their alpha: the room shows around the model
         if (s.hudFrame) proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         // the window's wooden frame (screen_frame, as the giant screen's): four opaque quads at the
@@ -4900,7 +4908,7 @@ void threadMain() {
         return;
     }
     wqr::init({s.display, s.createImage, s.destroyImage, s.nativeClientBuffer, s.imageTargetTexture});
-    wqp::init({hostGet, hostSet, hostResetPosition, hostResetPanels, hostInfo, hostCheckUpdate}, s.session, s.srgb);
+    wqp::init({hostGet, hostSet, hostResetPosition, hostResetPanels, hostInfo, hostUpdateStep}, s.session, s.srgb);
     s.panelReady = true;
     xrlog("headset layer ready; waiting for the session");
     while (!s.exiting) {

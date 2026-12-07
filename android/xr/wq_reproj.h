@@ -26,6 +26,10 @@
 
 namespace wqr {
 
+// xr.ini's reprojection_edge_mode when the file does not have it (and a fresh install's file): 0 the cut (as 2.2),
+// 1 the fine edges (configure)
+#define WQR_EDGE_MODE_DEFAULT 1
+
 // The EGL calls the module needs (wq_xr.cpp's), once its context is current.
 struct Egl {
     EGLDisplay display;
@@ -48,7 +52,10 @@ void init(const Egl& egl);
 // grid alone (as 2.0); 2 as 1, the edge cells tinted (a diagnosis).
 // grid (xr.ini reprojection_grid): 1 the fine grid, a vertex every 3 texels of the eye's depth on their centres (its
 // size follows the resolution); 0 the fixed 160 x 90 grid (as 2.1).
-void configure(XrSession session, int mode, int refine, int edges, int grid);
+// edgeMode (xr.ini reprojection_edge_mode, only while edges is on): 0 the cut, the near and far layers (as 2.2);
+// 1 the fine edges: the near layer's sheet alone, and in its triangles at a depth edge each pixel's colour found
+// along its line of sight in the depth (the hole the moved eye uncovers filled with the background beside it).
+void configure(XrSession session, int mode, int refine, int edges, int grid, int edgeMode);
 int mode();
 
 // copyNewestFrame, a diorama frame with its eyes' depth, after its fences, with the copy program and its uniforms
