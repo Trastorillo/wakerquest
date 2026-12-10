@@ -31,6 +31,7 @@
 // changes (checked every second). Every step goes to switchwaker.log as "[xr] ...".
 #include "wq_xr.h"
 #include "wq_panel.h"
+#include "ui_canvas.h"
 #include "wq_sky.h"
 #include "wq_reproj.h"
 
@@ -198,6 +199,8 @@ struct Settings {
     // the giant screen's ambience moved and sized by hand (ambient_move: the grips hold it instead of
     // the screen): metres in the room, degrees about the vertical through the screen's middle, a scale
     bool ambientMove = true;
+    // 2.56: GitHub looked at once when the game starts; a newer version: the update card on the frame
+    bool updateAtStart = true;
     // the open roof (wq_sky.cpp, 1.2.3): the ceiling opens, the walls come down, the sky and the sea around
     bool ambientFlowers = false;  // the flowers on the game's screen, fixed in the room (1.2.6)
     // the immersive mode (mode = inmersivo, 1.4): `window` is true with it, without the window's mask
@@ -522,6 +525,9 @@ const char kDefaultSettings[] =
     "ambient_yaw = -26.3\n"
     "ambient_scale = 0.81\n"
     "ambient_move = 1\n"
+    "# 2.56: look at GitHub when the game starts; a newer version shows a card on the frame (the laser and the\n"
+    "# trigger on it: download and install)\n"
+    "update_check_start = 1\n"
     "# ambient_anchor = world: anchored in the room around Link, not turning with the game camera; camera: as\n"
     "# the camera sees it (lined up with the screen's picture, moving with the camera).\n"
     "ambient_anchor = world\n"
@@ -670,6 +676,7 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "ambient_test")) s.ambientTestLink = !strcmp(v, "link");
     else if (!strcmp(key, "ambient_mask")) s.ambientMask = on;
     else if (!strcmp(key, "ambient_move")) s.ambientMove = on;
+    else if (!strcmp(key, "update_check_start")) s.updateAtStart = on;
     else if (!strcmp(key, "ambient_flowers")) s.ambientFlowers = on;
     else if (!strcmp(key, "immersive_link")) s.immersiveLink = clampf(f, 0.3f, 1.0f);
     else if (!strcmp(key, "immersive_depth")) s.immersiveDepth = clampf(f, -5.0f, 5.0f);
@@ -912,6 +919,7 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "ambient_test")) return s.ambientTestLink ? "link" : "seagull";
     if (!strcmp(key, "ambient_mask")) return flag(s.ambientMask);
     if (!strcmp(key, "ambient_move")) return flag(s.ambientMove);
+    if (!strcmp(key, "update_check_start")) return flag(s.updateAtStart);
     if (!strcmp(key, "ambient_flowers")) return flag(s.ambientFlowers);
     if (!strcmp(key, "immersive_link")) return num(s.immersiveLink);
     if (!strcmp(key, "immersive_depth")) return num(s.immersiveDepth);
@@ -1107,6 +1115,14 @@ struct Xr {
     bool eyeAimed = false;
     float eyeHit = 0.0f;
     bool eyeTrigHold = false, eyeTrigWas = false;
+    // 2.56: the update card on the frame (updateCardLayers, updateUpdateCard): shown this frame, its pose and size,
+    // the right hand's ray on it, its trigger kept from the game, the text drawn into its texture
+    bool cardShown = false, cardAimed = false, cardTrigHold = false, cardTrigWas = false;
+    XrPosef cardPose{};
+    float cardHit = 0.0f;
+    uint64_t cardPressNs = 0;
+    XrSwapchain cardSwapchain = XR_NULL_HANDLE;
+    std::string cardDrawn;
     int eyeFrame = -1, eyeTarget = 0;
     uint64_t eyeStepNs = 0;
     XrSwapchain eyeSwapchain = XR_NULL_HANDLE;  // the four frames side by side
@@ -2191,6 +2207,7 @@ void togglePanel();
 void updatePanelGrab(float gripL, float gripR);
 void pointerHaptic(int hand, float amplitude);
 void updateEyeSwitch(float* r);  // 1.6: the eye switch (below)
+void updateUpdateCard(float* r);  // 2.56: the update card (below)
 
 void updatePad() {
     attachPad();
@@ -2322,6 +2339,7 @@ void updatePad() {
                 }
                 // 1.6: the right trigger on the eye switch over the screen or the window: not the game's either
                 updateEyeSwitch(&r);
+                updateUpdateCard(&r);
             }
             // (1.1.6) the grips not run (the settings panel, the game's menu, a special scene over the
             // model, the controller just given back): no D-pad left pressed
@@ -4633,6 +4651,192 @@ int eyeSwitchLayers(int anchor, const XrPosef& at, XrCompositionLayerQuad* out) 
     return layers;
 }
 
+// ---- 2.56: the update card ----------------------------------------------------------------------------
+// With update_check_start, GitHub is looked at once when the session runs (Updater.check, as the panel's
+// button). A newer version: a letter pinned at the top right corner of the giant screen's or the window's frame,
+// "Update" on it and the version; the right hand's laser and its trigger on it download it, then install it
+// (Android's installer; the save and the settings stay). Drawn here: a sheet of paper and a wax seal, not the
+// game's. None in the diorama or the immersive mode (no frame), nor with a panel or the game's menu open.
+
+constexpr float kCardW = 0.30f;  // m across (on a 1 m wide frame: smaller, its share of the frame)
+constexpr int kCardTexW = 512, kCardTexH = 340;
+
+XrQuaternionf qmulCard(XrQuaternionf a, XrQuaternionf b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// The update's state as the card shows it: its first field ("new", "download", "ready", ...), and the rest
+std::string cardField(const std::string& st, int i) {
+    size_t a = 0;
+    for (int k = 0; k < i; k++) {
+        a = st.find('\t', a);
+        if (a == std::string::npos) return std::string();
+        a++;
+    }
+    const size_t b = st.find('\t', a);
+    return st.substr(a, b == std::string::npos ? std::string::npos : b - a);
+}
+
+bool cardWanted(const std::string& kind) {
+    return kind == "new" || kind == "download" || kind == "ready" || kind == "permission" || kind == "installing" ||
+           kind == "dlerror" || kind == "insterror" || kind == "bad";
+}
+
+// The line under "Update" for the state, in the panel's language
+std::string cardLine(const std::string& st) {
+    const int lang = s.settings.language;
+    const std::string kind = cardField(st, 0);
+    auto tr = [&](const char* es, const char* en, const char* fr) { return std::string(lang == 0 ? es : lang == 2 ? fr : en); };
+    if (kind == "new") return tr("Versión ", "Version ", "Version ") + cardField(st, 1);
+    if (kind == "download") {
+        const std::string pct = cardField(st, 1);
+        return tr("Descargando ", "Downloading ", "Téléchargement ") + (pct.empty() ? std::string("0") : pct) + "%";
+    }
+    if (kind == "ready" || kind == "installing") return tr("Instalando...", "Installing...", "Installation...");
+    if (kind == "permission") return tr("Permite instalar y pulsa", "Allow installing, then press", "Autorisez, puis appuyez");
+    return tr("Error: pulsa otra vez", "Error: press again", "Erreur : appuyez encore");
+}
+
+// The card's picture (premultiplied, rows top down) into its swapchain, again only when its line changes
+void drawCard(const std::string& line) {
+    if (s.cardSwapchain == XR_NULL_HANDLE) {
+        XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        sc.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+                        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        sc.format = s.srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+        sc.sampleCount = 1;
+        sc.width = kCardTexW;
+        sc.height = kCardTexH;
+        sc.faceCount = 1;
+        sc.arraySize = 1;
+        sc.mipCount = 1;
+        if (!ok(xrCreateSwapchain(s.session, &sc, &s.cardSwapchain), "xrCreateSwapchain (update card)")) {
+            s.cardSwapchain = XR_NULL_HANDLE;
+            return;
+        }
+        s.cardDrawn.clear();
+    }
+    if (line == s.cardDrawn) return;
+    static bool fonts = false;
+    if (!fonts) ui::initFonts(), fonts = true;
+    ui::Canvas c;
+    c.init(kCardTexW, kCardTexH);
+    const float W = kCardTexW, H = kCardTexH;
+    // a soft shadow, the paper, a darker rim, the fold's line, the wax seal at the top
+    c.roundRect(10, 14, W - 4, H - 2, 18, ui::rgb(0, 0, 0, 0.30f));
+    c.roundRect(4, 4, W - 10, H - 12, 16, ui::rgb(196, 170, 120));
+    c.roundRect(10, 10, W - 16, H - 18, 12, ui::rgb(244, 232, 200));
+    c.roundRect(30, 96, W - 36, 99, 1.5f, ui::rgb(200, 180, 140, 0.8f));
+    c.circle(W * 0.5f - 3, 52, 34, ui::rgb(120, 22, 26));
+    c.circle(W * 0.5f - 3, 52, 26, ui::rgb(168, 36, 40));
+    c.circle(W * 0.5f - 3, 52, 9, ui::rgb(120, 22, 26));
+    c.text(W * 0.5f - 3, 200, ui::kFontLarge, "Update", ui::rgb(70, 46, 24), 1);
+    c.text(W * 0.5f - 3, 268, ui::kFontSmall, line.c_str(), ui::rgb(96, 70, 40), 1);
+    uint32_t n = 0;
+    xrEnumerateSwapchainImages(s.cardSwapchain, 0, &n, nullptr);
+    std::vector<XrSwapchainImageOpenGLESKHR> images(n, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    xrEnumerateSwapchainImages(s.cardSwapchain, n, &n, (XrSwapchainImageBaseHeader*)images.data());
+    uint32_t idx = 0;
+    XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = XR_INFINITE_DURATION;
+    if (n == 0 || XR_FAILED(xrAcquireSwapchainImage(s.cardSwapchain, &acq, &idx))) return;
+    if (XR_SUCCEEDED(xrWaitSwapchainImage(s.cardSwapchain, &wait))) {
+        std::vector<uint32_t> flipped(c.px.size());
+        for (int y = 0; y < kCardTexH; y++)  // GL's row 0 is the bottom one
+            memcpy(&flipped[size_t(y) * kCardTexW], &c.px[size_t(kCardTexH - 1 - y) * kCardTexW], kCardTexW * 4);
+        glBindTexture(GL_TEXTURE_2D, images[idx].image);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kCardTexW, kCardTexH, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+        s.cardDrawn = line;
+    }
+    XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(s.cardSwapchain, &rel);
+}
+
+// updatePad (as the eye switch): the right hand's ray on the card, and its trigger's press takes the next step
+void updateUpdateCard(float* r) {
+    s.cardAimed = false;
+    XrVector3f o, d;
+    float t = 0.0f;
+    if (s.cardShown && aimRay(1, &o, &d) && rayQuad(o, d, s.cardPose, {kCardW, kCardW * kCardTexH / kCardTexW}, &t)) {
+        s.cardAimed = true;
+        s.cardHit = t;
+    }
+    const bool down = s.trig[1] > (s.cardTrigWas ? 0.4f : 0.6f);
+    if (down && !s.cardTrigWas && s.cardAimed && !s.grabbed[1] && !s.gripDown[1]) {
+        s.cardTrigHold = true;
+        s.cardPressNs = monotonicNs();
+        const std::string st = hostInfo("update");
+        const std::string kind = cardField(st, 0);
+        // a newer version or an error: download (again); downloaded or after the permission: install
+        const char* step = kind == "ready" || kind == "permission" || kind == "insterror" ? "install"
+                           : kind == "new" || kind == "dlerror" || kind == "bad"           ? "download"
+                                                                                           : nullptr;
+        if (step != nullptr) {
+            hostUpdateStep(step);
+            pointerHaptic(1, 0.5f);
+            xrlog("update card: %s", step);
+        }
+    }
+    s.cardTrigWas = down;
+    if (s.cardTrigHold && s.trig[1] < 0.2f) s.cardTrigHold = false;
+    if (s.cardTrigHold || s.cardAimed) *r = 0.0f;  // aimed at the card, the trigger is not the game's
+}
+
+// runFrame: the check once the session runs; the card at `at` (anchor 0: no frame shown this frame), its ray
+int updateCardLayers(int anchor, const XrPosef& at, float frameScale, XrCompositionLayerQuad* out) {
+    const Settings& st = s.settings;
+    static bool checked = false;
+    static bool installAsked = false;  // the download pressed on the card: installed when it is ready
+    if (!checked && st.updateAtStart && s.focused) {
+        checked = true;
+        hostUpdateStep("check");
+        xrlog("update card: GitHub looked at (update_check_start)");
+    }
+    const std::string state = hostInfo("update");
+    const std::string kind = cardField(state, 0);
+    if (kind == "download") installAsked = true;
+    if (kind == "ready" && installAsked) {
+        installAsked = false;
+        hostUpdateStep("install");
+        xrlog("update card: downloaded, the installer");
+    }
+    if (st.diorama || st.immersive || wqp::isOpen() || s_menuOpen.load() || !cardWanted(kind)) anchor = 0;
+    s.cardShown = anchor != 0;
+    if (!s.cardShown) {
+        s.cardAimed = false;
+        return 0;
+    }
+    drawCard(cardLine(state));
+    if (s.cardSwapchain == XR_NULL_HANDLE || s.cardDrawn.empty()) return 0;
+    // pinned at an angle, swaying a little; a small bump when pressed
+    const float now = float(monotonicNs() % 1000000000000ull) * 1e-9f;
+    const float press = clampf(1.0f - float(monotonicNs() - s.cardPressNs) * 1e-9f / 0.25f, 0.0f, 1.0f);
+    const float roll = (-7.0f + 1.5f * std::sin(now * 2.2f)) * 0.0174532925f;
+    const float size = kCardW * std::min(1.0f, frameScale) * (1.0f + 0.06f * press);
+    XrCompositionLayerQuad& q = out[0];
+    q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    q.space = s.space;
+    q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    q.subImage.swapchain = s.cardSwapchain;
+    q.subImage.imageRect = {{0, 0}, {kCardTexW, kCardTexH}};
+    q.pose.orientation = qmulCard(at.orientation, {0.0f, 0.0f, std::sin(0.5f * roll), std::cos(0.5f * roll)});
+    q.pose.position = at.position;
+    q.size = {size, size * float(kCardTexH) / float(kCardTexW)};
+    s.cardPose = q.pose;
+    int layers = 1;
+    XrVector3f o, d;
+    if (s.cardAimed && aimRay(1, &o, &d)) {
+        ensurePointerTextures();
+        if (s.raySwapchain) rayLayer(o, d, s.cardHit, 0.003f, &out[layers++]);
+    }
+    return layers;
+}
+
 // The giant screen's 3D (the diorama sets its own eye shift every frame, pc_vr_diorama.cpp): the
 // settings', clip.x += eye * strength * (w - focus), what is nearer than focus (w, game units) coming out
 // of the screen. None during the title's flat screen (intro_2d), whatever stereo says.
@@ -4711,7 +4915,7 @@ void runFrame() {
     updateRumble();
     const bool screen = s.frame.shouldRender && copyNewestFrame();
 
-    const XrCompositionLayerBaseHeader* layers[22];  // 1.6: three more, the eye switch's
+    const XrCompositionLayerBaseHeader* layers[24];  // 1.6: three more, the eye switch's; 2.56: two, the card's
     uint32_t layerCount = 0;
     XrCompositionLayerQuad pointerQuads[2], panelQuad, labelQuad, frameQuads[4];
     s.hudShown = s.dialogueShown = false;
@@ -4785,6 +4989,11 @@ void runFrame() {
     int eyeAnchor = 0;
     XrPosef eyeAt{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
     XrCompositionLayerQuad eyeQuads[3];
+    // 2.56: the update card at the frame's top right corner (cardAnchor as eyeAnchor), its width's share
+    int cardAnchor = 0;
+    XrPosef cardAt{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+    float cardScale = 1.0f;
+    XrCompositionLayerQuad cardQuads[2];
     if (screen && s.dioramaFrame && s.sideBySide && headForTag(s.frameTag, drawnFor)) {
         // left | right | HUD (Aurora patch 0026), or left | right
         // (then the window's ambience's left | right, Aurora patch 0034)
@@ -4836,6 +5045,10 @@ void runFrame() {
             eyeAnchor = 2;
             eyeAt.orientation = windowPose(st).orientation;
             eyeAt.position = onWindow(st, 0.0f, top + kEyeAbove, 0.0f);
+            cardAnchor = 2;
+            cardAt.orientation = eyeAt.orientation;
+            cardScale = st.windowWidth / 1.2f;
+            cardAt.position = onWindow(st, 0.5f * st.windowWidth - 0.10f * std::min(1.0f, cardScale), top - 0.02f, 0.012f);
         }
         // the room's ambience through the window (Aurora patch 0034): its eyes after the HUD, drawn for
         // the frame's head pose with the head's own frustum (not the one fitted to the window)
@@ -5006,6 +5219,11 @@ void runFrame() {
         eyeAt.orientation = screenAt.orientation;
         eyeAt.position = onScreen(st, 0.0f, 0.5f * screenSize.height + (st.screenFrame ? 0.02f * st.width : 0.0f) +
                                                 kEyeAbove, 0.0f);
+        cardAnchor = 1;
+        cardAt.orientation = screenAt.orientation;
+        cardScale = screenSize.width / 1.2f;
+        cardAt.position = onScreen(st, 0.5f * screenSize.width - 0.10f * std::min(1.0f, cardScale),
+                                   0.5f * screenSize.height + (st.screenFrame ? 0.02f * st.width : 0.0f) - 0.02f, 0.012f);
         // the room's ambience (Aurora patch 0034): its eyes drawn for the head pose of the frame's tag
         // with the head's frustum, over the screen (their alpha 0 where it is)
         HeadSnap ambFor;
@@ -5034,6 +5252,9 @@ void runFrame() {
     if (s.frame.shouldRender) {
         const int el = eyeSwitchLayers(screen ? eyeAnchor : 0, eyeAt, eyeQuads);
         for (int i = 0; i < el; i++) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&eyeQuads[i];
+        // 2.56: the update card on the frame
+        const int cl = updateCardLayers(screen ? cardAnchor : 0, cardAt, cardScale, cardQuads);
+        for (int i = 0; i < cl; i++) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&cardQuads[i];
     }
     // the settings panel over everything, in either mode, with the laser pointer; or, in the diorama,
     // a faint ray where a hand points at the HUD or the dialogues (a grip there takes them)

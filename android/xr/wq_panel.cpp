@@ -471,6 +471,10 @@ const Item kAbout[] = {
      {"Mira GitHub; solo descarga si pulsas Actualizar", "Looks at GitHub; downloads only on Update",
       "Regarde GitHub ; télécharge sur Mettre à jour"},
      kButton},
+    {kXr, "update_check_start", {"Buscar al arrancar", "Check when starting", "Chercher au démarrage"},
+     {"Una carta en el marco si hay versión nueva", "A letter on the frame if there is a new version",
+      "Une lettre sur le cadre si nouvelle version"},
+     kSwitch},
 };
 #undef OPTS
 

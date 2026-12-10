@@ -19,6 +19,17 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.6
+
+- **Aviso de actualización al arrancar:** el juego mira en GitHub si hay una versión nueva. Si la hay, aparece una
+  carta pegada a la esquina de arriba a la derecha del marco (pantalla gigante o ventana) con «Update» y la versión.
+  Apúntale con el láser de la mano derecha y aprieta el gatillo: se descarga, se ve el porcentaje en la carta y al
+  terminar se abre el instalador de Android. Tu partida y tus ajustes se conservan. La primera vez Android pide
+  permitir instalar apps desconocidas: permítelo y vuelve a pulsar la carta.
+- **Opción *Buscar al arrancar*** (panel, pestaña Acerca de; `update_check_start` en `xr.ini`): activada por
+  defecto. Desactívala si no quieres que el juego consulte GitHub al arrancar; el botón *Buscar actualización*
+  sigue ahí.
+
 ### Novedades de la 2.55
 
 - **Más nitidez con la misma GPU en inmersivo y maqueta:** cada ojo se dibuja con la forma de lo que ve (más estrecho
