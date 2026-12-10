@@ -19,7 +19,7 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
-### Novedades de la 2.6
+### Novedades de la 2.60
 
 - **Aviso de actualización al arrancar:** el juego mira en GitHub si hay una versión nueva. Si la hay, aparece una
   carta pegada a la esquina de arriba a la derecha del marco (pantalla gigante o ventana) con «Update» y la versión.
