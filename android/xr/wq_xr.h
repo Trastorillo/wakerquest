@@ -148,6 +148,17 @@ bool wq_xr_value(const char* key, char* out, int size);
 // menu's Resolucion row sets it). The game thread, every frame.
 int wq_xr_resolution(int* base);
 const char* wq_xr_resolution_key(void);
+// 2.5 (xr.ini eye_aspect): the shape (width / height) the game's buffer should have now, 0 for the window's:
+// the head's frustum's in the immersive mode and the model. windowAspect: the game window's (its 2D's shape).
+// The game thread, every frame.
+float wq_xr_eye_aspect(float windowAspect);
+// 2.5: the session has the input focus (XR_SESSION_STATE_FOCUSED): false while the system's menu is over the game, the
+// headset is being taken off or the game is ending. Any thread.
+bool wq_xr_focused(void);
+// 2.5: COS_AIM_INVERT_Y for the window's edges' turn (its stick's sign)
+void wq_xr_set_aim_invert(bool on);
+// 2.5 (gpu_gate): the game's thread before a new frame: waits while the headset waits for the GPU (see wq_xr.cpp)
+float wq_xr_gpu_gate(void);
 // The diorama (pc_vr_diorama.cpp), every frame: the game camera's heading in the room (radians, 0 =
 // straight ahead, positive to the right), so the left stick can be turned to the player's view.
 // rotate: the player controls Link freely (no options menu, pause menu or event): only then is the

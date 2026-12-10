@@ -1033,6 +1033,9 @@ public:
     BOOL cancelItemUpperReadyAnime();
     s16 checkBodyAngleX(s16);
     BOOL setBodyAngleToCamera();
+#if TARGET_PC
+    BOOL setBodyAngleToCameraGame();
+#endif
     void setBodyAngleXReadyAnime();
     void setSpeedAndAngleNormal(s16);
     void setSpeedAndAngleAtn();

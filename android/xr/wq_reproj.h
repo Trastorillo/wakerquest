@@ -57,6 +57,10 @@ void init(const Egl& egl);
 // along its line of sight in the depth (the hole the moved eye uncovers filled with the background beside it).
 void configure(XrSession session, int mode, int refine, int edges, int grid, int edgeMode);
 int mode();
+// 2.5: the last pass drawn, as it was (its views: its own poses and frustum), for a headset frame render could not
+// reproject while the screen swapchain has no eyes of the captured frame (copyNewestFrame copies only the HUD and
+// the ambience then). False with none (the swapchain made again, or an image released undrawn).
+bool lastPass(XrCompositionLayerProjectionView views[2]);
 
 // copyNewestFrame, a diorama frame with its eyes' depth, after its fences, with the copy program and its uniforms
 // in use and the frame's buffer bound: binds the eyes' copy (both eyes, eyeW x height each) as the framebuffer

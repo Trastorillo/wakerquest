@@ -1735,7 +1735,8 @@ void daPy_lk_c::onBodyEffect() {
 BOOL daPy_lk_c::draw() {
 #if TARGET_PC
     if (mSightPacket.getDrawFlg() &&
-        !(pc_vr_immersive() && dComIfGp_checkPlayerStatus0(0, daPyStts0_BOW_AIM_e | daPyStts0_BOOMERANG_AIM_e))) {
+        !(pc_vr_laser_aim() && dComIfGp_checkPlayerStatus0(0, daPyStts0_BOW_AIM_e | daPyStts0_BOOMERANG_AIM_e |
+                                                              daPyStts0_HOOKSHOT_AIM_e | daPyStts0_ROPE_AIM_e))) {
 #else
     if (mSightPacket.getDrawFlg()) {
 #endif
@@ -2751,6 +2752,35 @@ s16 daPy_lk_c::checkBodyAngleX(s16 param_1) {
 
 /* 8010A204-8010A2F4       .text setBodyAngleToCamera__9daPy_lk_cFv */
 BOOL daPy_lk_c::setBodyAngleToCamera() {
+#if TARGET_PC
+    // 2.5: the window (the laser without pc_vr_hand_aim): the game's first-person camera follows Link's heading, so
+    // Link keeps the game's (the camera's, the stick's) and his upper body turns to where the laser lands (the arrow
+    // and the hookshot go along the heading plus the body's turn, d_a_arrow.cpp, d_a_hookshot.cpp): the camera does
+    // not chase the pointer sideways
+    float pcWo[3], pcWd[3];
+    if (!pc_vr_hand_aim() && pc_vr_laser(pcWo, pcWd)) {
+        // the camera's heading as it is (the game's own fallback), without CalcSubjectAngle: the camera already runs
+        // it each frame and a second call adds the stick (the edges' turn) to its pitch twice (2.5's first try)
+        camera_process_class* pcCam = dComIfGp_getCamera(mCameraInfoIdx);
+        shape_angle.y = pcCam->mAngle.y;
+        current.angle.y = shape_angle.y;
+        cXyz pcSight;
+        checkSightLine(2200.0f, &pcSight);
+        const f32 pcDx = pcSight.x - current.pos.x, pcDz = pcSight.z - current.pos.z;
+        const f32 pcDy = pcSight.y - (current.pos.y + 100.0f);
+        s16 pcRel = (s16)(cM_atan2s(pcDx, pcDz) - shape_angle.y);
+        if (pcRel > 0x3000) pcRel = 0x3000;
+        if (pcRel < -0x3000) pcRel = -0x3000;
+        mBodyAngle.y = pcRel;
+        mBodyAngle.x = checkBodyAngleX(cM_atan2s(-pcDy, std::sqrt(pcDx * pcDx + pcDz * pcDz)));
+        return TRUE;
+    }
+#endif
+    return setBodyAngleToCameraGame();
+}
+
+// (the game's setBodyAngleToCamera; TARGET_PC: the immersive mode's and the model's laser in it)
+BOOL daPy_lk_c::setBodyAngleToCameraGame() {
     BOOL bVar1;
     s16 local_16;
     s16 local_18;
@@ -2758,7 +2788,7 @@ BOOL daPy_lk_c::setBodyAngleToCamera() {
 #if TARGET_PC
     // the immersive mode: Link turns to where the hand's laser lands, so what he shoots goes there (1.3.4)
     float pcO[3], pcD[3];
-    if (pc_vr_laser(pcO, pcD)) {
+    if (pc_vr_laser(pcO, pcD) && pc_vr_hand_aim()) {
         cXyz pcSight;
         checkSightLine(2200.0f, &pcSight);
         const f32 pcDx = pcSight.x - current.pos.x, pcDz = pcSight.z - current.pos.z;

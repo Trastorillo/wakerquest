@@ -3,6 +3,8 @@
  *
  * COS_CAMERA_INVERT_X=1   the C stick's horizontal axis turns the camera the other way
  * COS_CAMERA_INVERT_Y=1   the C stick's vertical axis tilts the camera the other way
+ * COS_AIM_INVERT_Y=1      2.5: aiming in first person (the bow, the hookshot...), the left stick up looks up
+ *                         (the game's own: up looks down)
  * COS_CAMERA_SHAKE=1      the camera shakes (quakes, hits, explosions, cutscenes); default off
  * COS_HEAT_HAZE=1         the heat haze (the screen wobbling over lava and fire); default off
  *
@@ -28,6 +30,9 @@ int pc_camera_invert_y(void);
 /* The options menu: set an axis (0 or 1). */
 void pc_camera_invert_x_set(int on);
 void pc_camera_invert_y_set(int on);
+/* 2.5: nonzero when aiming in first person looks up with the left stick up (COS_AIM_INVERT_Y), and its setter. */
+int pc_aim_invert_y(void);
+void pc_aim_invert_y_set(int on);
 /* Nonzero when the camera may shake (COS_CAMERA_SHAKE=1; off by default), and its setter. */
 int pc_camera_shake(void);
 void pc_camera_shake_set(int on);

@@ -13,6 +13,7 @@ namespace {
 
 int sInvertX = -1; // -1: not read yet
 int sInvertY = -1;
+int sAimInvertY = -1;  // 2.5
 int sShake = -1;
 int sHeatHaze = -1;
 
@@ -52,6 +53,17 @@ void pc_camera_invert_x_set(int on) {
 
 void pc_camera_invert_y_set(int on) {
     sInvertY = on ? 1 : 0;
+}
+
+int pc_aim_invert_y(void) {
+    if (sAimInvertY < 0) {
+        sAimInvertY = readFlag("COS_AIM_INVERT_Y");
+    }
+    return sAimInvertY;
+}
+
+void pc_aim_invert_y_set(int on) {
+    sAimInvertY = on ? 1 : 0;
 }
 
 int pc_camera_shake(void) {

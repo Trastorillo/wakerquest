@@ -1348,10 +1348,12 @@ int dCamera_c::nextMode(s32 i_curMode) {
         else if (check_owner_action(mPadId, daPyStts0_SUBJECT_e)) {
             next_mode = 4;
         }
-        else if ((check_owner_action(mPadId, daPyStts0_ROPE_AIM_e | daPyStts0_HOOKSHOT_AIM_e) ||
-                  (check_owner_action(mPadId, daPyStts0_BOW_AIM_e) && !pc_vr_immersive())) && !attn.Lockon()) {
+        // (VR: aiming with the hand in the immersive mode or the model, pc_vr_hand_aim: no first-person camera for any
+        // of them, 2.5; 1.3.4 the bow and the boomerang in the immersive mode)
+        else if (check_owner_action(mPadId, daPyStts0_ROPE_AIM_e | daPyStts0_HOOKSHOT_AIM_e | daPyStts0_BOW_AIM_e) &&
+                 !pc_vr_hand_aim() && !attn.Lockon()) {
             next_mode = 10;
-        } else if (check_owner_action(mPadId, daPyStts0_BOOMERANG_AIM_e) && !attn.Lockon() && !pc_vr_immersive()) {
+        } else if (check_owner_action(mPadId, daPyStts0_BOOMERANG_AIM_e) && !attn.Lockon() && !pc_vr_hand_aim()) {
             next_mode = 11;
         } else if (m144 == 0) {
             next_mode = 12;
@@ -1379,7 +1381,7 @@ int dCamera_c::nextMode(s32 i_curMode) {
         else if (attn.Lockon()) {
             next_mode = 1;
         }
-        else if (!pc_vr_immersive() && check_owner_action(mPadId, daPyStts0_BOOMERANG_WAIT_e) && !check_owner_action(mPadId, daPyStts0_UNK37a02371_e & ~daPyStts0_UNK1000000_e) && !check_owner_action1(mPadId, daPyStts1_UNK10_e | daPyStts1_WIND_WAKER_CONDUCT_e)) {
+        else if (!pc_vr_hand_aim() && check_owner_action(mPadId, daPyStts0_BOOMERANG_WAIT_e) && !check_owner_action(mPadId, daPyStts0_UNK37a02371_e & ~daPyStts0_UNK1000000_e) && !check_owner_action1(mPadId, daPyStts1_UNK10_e | daPyStts1_WIND_WAKER_CONDUCT_e)) {
             mpLockonTarget = get_boomerang_actor(mpPlayerActor);
             next_mode = 2;
             mLockOnActorId = fpcM_ERROR_PROCESS_ID_e;
@@ -3634,7 +3636,7 @@ bool dCamera_c::lockonCamera(s32 param_1) {
     if (m31D != 0) {
         dComIfG_Bgsp()->MoveBgMatrixCrrPos(mBG.m5C.m04, true, &work->m390, NULL, NULL);
     }
-    if (!pc_vr_immersive() && !attn.LockonTruth() && check_owner_action(mPadId, daPyStts0_BOOMERANG_WAIT_e)) {
+    if (!pc_vr_hand_aim() && !attn.LockonTruth() && check_owner_action(mPadId, daPyStts0_BOOMERANG_WAIT_e)) {
         work->m39C = 1;
     }
     else {
@@ -4675,6 +4677,10 @@ bool dCamera_c::CalcSubjectAngle(s16* param_1, s16* param_2) {
     
     fVar6 = CPad_GET_STICK_POS_X(mPadId);
     fVar5 = CPad_GET_STICK_POS_Y(mPadId);
+#if TARGET_PC
+    // 2.5 (COS_AIM_INVERT_Y): up looks up
+    if (pc_aim_invert_y()) fVar5 = -fVar5;
+#endif
 
     if (is_player(mpPlayerActor)) {
         mWork.subject.m3B8 = ((daPy_py_c*)mpPlayerActor)->getBodyAngleX();

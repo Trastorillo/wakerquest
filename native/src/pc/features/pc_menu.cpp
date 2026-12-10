@@ -30,6 +30,7 @@
 #include "pc/pc_settings.h"
 #include "pc/pc_vr.h"
 #include "pc/pc_dynres.h"
+#include <dolphin/gx/GXAurora.h>
 #include "pc/pc_gpu_opts.h"
 #include "pc/pc_hd_textures.h"
 #include "pc/game_hooks.h"
@@ -437,6 +438,7 @@ void applyDynres(const char*, const char* v, void*) {
 void applyDof(const char*, const char* v, void*) { pc_dof_set(strcmp(v, "0") != 0); }
 void applyCameraInvertX(const char*, const char* v, void*) { pc_camera_invert_x_set(strcmp(v, "1") == 0); }
 void applyCameraInvertY(const char*, const char* v, void*) { pc_camera_invert_y_set(strcmp(v, "1") == 0); }
+void applyAimInvertY(const char*, const char* v, void*) { pc_aim_invert_y_set(strcmp(v, "1") == 0); }
 void applyCameraShake(const char*, const char* v, void*) { pc_camera_shake_set(strcmp(v, "1") == 0); }
 void applyHeatHaze(const char*, const char* v, void*) { pc_heat_haze_set(strcmp(v, "1") == 0); }
 void applyQol(const char* key, const char* v, void*) { pc_qol_set(key, v); }
@@ -496,11 +498,40 @@ void applyVrResolution(const char*, const char* v, void*) {
     // be fewer lines than the row's, as wide as it is)
     pc_vr_setting(pc_vr_resolution_key(), v);
 }
+// 2.5 (xr.ini eye_aspect): the immersive mode and the model draw each eye with the head's frustum, nearly square,
+// into Aurora's buffer, which has the window's shape (1.87:1 in the headset): ~1.6 times the pixels across that the
+// eye gets. Aurora keeps the buffer at a chosen shape (AuroraSetFitAspect with the FIT policy, patch 0006): its
+// lines stay, its width follows the frustum. Elsewhere the window's own shape, which leaves the buffer as it was.
+// The change makes the buffers anew (a stall of a frame or two) and comes with the mode's own resolution change.
+float sVrEyeAspect = -1.f;  // the shape applied (0: the window's; -1: none yet)
+void syncVrEyeAspect() {
+    if (gWindowAspect <= 0.f) {
+        return;
+    }
+    const float want = pc_vr_eye_aspect(gWindowAspect);
+    if (want == sVrEyeAspect) {
+        return;
+    }
+    const bool first = sVrEyeAspect < 0.f;
+    sVrEyeAspect = want;
+    if (first && want <= 0.f) {
+        return;  // the start: Aurora's buffer already has the window's shape
+    }
+    AuroraSetFitAspect(want > 0.f ? want : gWindowAspect);
+    AuroraSetViewportPolicy(AURORA_VIEWPORT_FIT);
+    if (want > 0.f) {
+        writef(STDERR_FILENO, "[vr] eye aspect: the buffer %.2f:1 (the head's frustum; the window's %.2f:1)\n",
+               (double)want, (double)gWindowAspect);
+    } else {
+        writef(STDERR_FILENO, "[vr] eye aspect: the window's %.2f:1\n", (double)gWindowAspect);
+    }
+}
 // Every frame: the mode's resolution applied when it changes (the mode, the 3D, a preset, the row, the
 // window's size, xr.ini edited by hand, the dynamic resolution's steps), and the key's value mirrored
 // into the row. Not at the first frame: the start set it (COS_FB_SCALE). idle: a menu or the headset's
 // panel is open (the dynamic resolution does not count those frames).
 void syncVrResolution(bool idle) {
+    syncVrEyeAspect();
     int base = 0;
     const int modeLines = pc_vr_resolution(&base);
     if (modeLines < 0) {
@@ -785,6 +816,13 @@ const PcSettingDesc kBuiltins[] = {
      "Heat haze",
      "The picture wobbles over lava and fire (Dragon Roost and its cavern), as on the GameCube. "
      "At 60 fps it looks wrong: it distorts too much."},
+    {"COS_AIM_INVERT_Y", "Apuntar: arriba mira arriba",
+     "Al apuntar con el arco, el gancho, la cuerda o el bumerán en primera persona, el stick izquierdo hacia arriba "
+     "levanta la mira (el juego original la baja).",
+     PC_SETTING_TAB_GRAPHICS, 0, CHOICES(kOnOff), "0", applyAimInvertY, nullptr, 94,
+     "Aiming: up looks up",
+     "Aiming the bow, the hookshot, the grappling hook or the boomerang in first person, the left stick up raises the "
+     "aim (the original game lowers it)."},
     {"COS_ASPECT", "Relación de aspecto", "Imagen panorámica 16:9 o la 4:3 original de la GameCube.",
      PC_SETTING_TAB_GRAPHICS, PC_SETTING_RESTART, CHOICES(kAspect), kSwitch ? "16:9" : "4:3", nullptr, nullptr,
      70,

@@ -151,6 +151,8 @@ const Item kGeneral[] = {
      kButton},
     {kAction, "reset_position", {"Recolocar burbuja y ventana", "Reset bubble and window", "Replacer bulle et fenêtre"},
      {"Y la pantalla (o grip + clic)", "And the screen (or grip + click)", "Et l'écran (ou grip + clic)"}, kButton},
+    {kGame, "COS_AIM_INVERT_Y", {"Apuntar: arriba mira arriba", "Aiming: up looks up", "Viser : haut vise en haut"},
+     {"Stick izquierdo con las armas", "Left stick with the weapons", "Stick gauche avec les armes"}, kSwitch},
 };
 // the giant screen (Pantalla and Pantalla 3D): also moved with a grip and scaled with both (wq_xr.cpp), the
 // game camera on it, its 3D, and Pantalla 3D's resolution and refresh rate
@@ -246,7 +248,7 @@ const Item kImmersive[] = {
     {kXr, "immersive_resolution", {"Resolución", "Resolution", "Résolution"},
      {"La del modo Inmersivo; 1,00 = 1080 líneas", "The immersive mode's; 1.00 = 1080 lines",
       "Celle du mode immersif ; 1,00 = 1080 lignes"},
-     kStepper, nullptr, 0, 540.0f, 1620.0f, 54.0f, "%.0f"},
+     kStepper, nullptr, 0, 540.0f, 2160.0f, 54.0f, "%.0f"},  // 2.5: up to 2160 (eye_aspect; 1620 before)
 };
 // the window (mode = ventana): its size and place also with the grips
 const Item kWindow[] = {
@@ -530,7 +532,7 @@ const Tr kInstalling{"Abriendo el instalador del sistema...", "Opening the syste
 const Tr kInstError{"No se pudo instalar: ", "Could not install: ", "Installation impossible : "};
 
 // The game's keys, for the game thread's mirror (wq_xr_panel_game_keys)
-const char* const kGameKeys[] = {"COS_CAMERA_INVERT_X", "COS_CAMERA_INVERT_Y",
+const char* const kGameKeys[] = {"COS_CAMERA_INVERT_X", "COS_CAMERA_INVERT_Y", "COS_AIM_INVERT_Y",
                                  "COS_GAME_LANGUAGE", "COS_QOL_SKIP_INTRO", nullptr};
 constexpr int kGameKeyCount = (int)(sizeof(kGameKeys) / sizeof(kGameKeys[0])) - 1;
 

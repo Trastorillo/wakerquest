@@ -19,6 +19,31 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.55
+
+- **Más nitidez con la misma GPU en inmersivo y maqueta:** cada ojo se dibuja con la forma de lo que ve (más estrecho
+  que la ventana del juego), así que no se gastan píxeles fuera de la vista. Por eso la resolución por defecto sube a
+  1728 líneas en los dos modos (`eye_aspect` en `xr.ini`). El HUD conserva su proporción.
+- **Reproyección más ligera:** la malla de cada ojo tiene un tope de vértices, y cuando la cabeza está quieta se
+  reutiliza la última imagen en lugar de volver a dibujarla. Además, los ojos se copian una sola vez por frame en vez
+  de dos.
+- **Resolución dinámica sin bajadas en falso:** ya no baja la resolución durante los segundos que siguen a cargar
+  una zona, ni cuando las gafas pierden el foco (el menú del sistema, al quitártelas), ni cuando el juego va a su
+  ritmo con la GPU desocupada.
+- **Apuntar con la mano con todas las armas:** el arco, el bumerán, el gancho y la cuerda con gancho se apuntan con
+  el láser de la mano derecha en los modos inmersivo, maqueta y ventana. En inmersivo y maqueta Link sigue en
+  tercera persona y la cámara no se mueve (ni al fijar objetivo con Z). En la ventana, la cámara sube o baja cuando
+  el punto llega al borde de arriba o de abajo; hacia los lados se gira con el stick.
+- **Nueva opción "Apuntar: arriba mira arriba"** (panel, pestaña General): al apuntar en primera persona, el stick
+  izquierdo hacia arriba sube la mira. Desactivada por defecto, como en el juego original.
+- **HUD a dos manos:** en ventana, inmersivo y maqueta, con grip + gatillo en las dos manos y separándolas o
+  juntándolas, el HUD cambia de tamaño. Con una mano se mueve apuntándole, como antes.
+- **Ambiente en la ventana:** con los grips apuntando fuera de la ventana (al suelo) mueves y giras el ambiente; con
+  las dos manos también cambias su tamaño.
+- **Los animales del ambiente ya no se amontonan:** las gaviotas que siguen al barco, los cangrejos y las luciérnagas
+  guardan entre sí la distancia que tienen en el juego.
+- **El polen del Bosque Prohibido** sale en tu habitación a la mitad de tamaño.
+
 ### Novedades de la 2.4.1
 
 - **Resolución de la ventana con tope de 1,20 (1296 líneas).** Por encima de eso la GPU de las gafas no llega y el

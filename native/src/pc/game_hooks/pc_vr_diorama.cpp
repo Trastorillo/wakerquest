@@ -23,6 +23,7 @@
 // Phase 1: no cut at the table's edges and no culling from the head yet; the HUD stays in the picture.
 #include "d/dolzel.h" // IWYU pragma: keep
 #include "pc/pc_vr.h"
+#include "pc/pc_controls.h"
 
 #if defined(__ANDROID__)
 
@@ -157,8 +158,10 @@ struct State {
     float winDepth = 0.5f, winPopout = 1.0f;
     bool immersive = false;  // the immersive mode (mode = inmersivo): the window's frames, nothing masked
     bool immersiveMode = false;  // the mode in effect, whatever this frame draws
+    bool handAimMode = false;    // 2.5: the immersive mode or the model (pc_vr_hand_aim)
     bool laserAim = false;   // aiming the bow or the boomerang there: the hand's laser aims (pc_vr_laser)
     float laserUnits = 0.0f;
+    float laserAdvance = 0.0f;  // 2.5: the laser's start moved along it to the game camera's eye (game units)
     M4 worldFromRoom = identity();
     bool worldFromRoomValid = false;
     float immFwd[3] = {0.0f, 0.0f, -1.0f};  // where the head looks, in the room
@@ -1203,8 +1206,9 @@ bool windowBegin(view_class* view, const WqXrTable& table, const WqXrHead& head,
     s.winDrawUnits = table.windowDrawDistance * table.windowScale * kUnitsPerMetre;
     const M4 roomView = roomFromCameraView(table, s.k);
     const M4 tableRoom = windowTableFromRoom(table);
-    if (table.immersive) {
+    {
         // the world from the room: roomView (a turn, a move and the scale s.k) undone, then the camera's view
+        // (2.5: the window's too, the hand's laser through it)
         const float k2 = s.k * s.k;
         M4 viewFromRoom = identity();
         for (int r = 0; r < 3; r++) {
@@ -1742,9 +1746,17 @@ bool pc_vr_view_begin(view_class* view) {
                                            daPyStts0_HOOKSHOT_AIM_e | daPyStts0_BOOMERANG_AIM_e | daPyStts0_ROPE_AIM_e) != 0 ||
         dComIfGp_checkPlayerStatus1(0, daPyStts1_PICTO_BOX_AIM_e) != 0 || dComIfGp_getScopeType() != 0;
     // the immersive mode stays itself while aiming the bow or the boomerang: the hand's laser aims (1.3.4)
+    // 2.5: the hookshot and the grappling hook too, and in the model and the window as well: the mode stays (no giant
+    // screen, nor when Z fixes a target), the right hand's laser aims (in the window, through it; its edges turn the
+    // camera, wq_xr.cpp). Not in a special scene. The world from the room is this frame's (windowBegin, the model's).
     s.immersiveMode = table.immersive;
-    s.laserAim = table.immersive && dComIfGp_checkPlayerStatus0(0, daPyStts0_BOW_AIM_e | daPyStts0_BOOMERANG_AIM_e) != 0;
+    s.handAimMode = !specialScene && (table.immersive || (table.diorama && !table.window));
+    s.laserAim = (table.immersive || table.window || table.diorama) && !specialScene &&
+                 dComIfGp_checkPlayerStatus0(0, daPyStts0_BOW_AIM_e | daPyStts0_BOOMERANG_AIM_e |
+                                                    daPyStts0_HOOKSHOT_AIM_e | daPyStts0_ROPE_AIM_e) != 0;
+    s.worldFromRoomValid = false;
     wq_xr_set_laser(s.laserAim, s.laserUnits * s.k);
+    wq_xr_set_aim_invert(pc_aim_invert_y() != 0);
     const bool firstPerson = table.autoScreen && firstPersonView && !s.laserAim;
     // The title screen (intro_2d, fase 2): while its stage (sea_T, Outset behind the logo) is loaded
     // (pc_npc_distance.cpp's introCinematic), the giant screen, flat, whatever the mode, as cine_screen's
@@ -1907,6 +1919,18 @@ bool pc_vr_view_begin(view_class* view) {
     const M4 stage = stageFromWorld(table);
     const M4 tableStage = tableFromStage(table);
     s.tableFromWorld = mul(tableStage, stage);
+    {
+        // 2.5: the world from the room (the stage: a turn, a move and the scale s.k), for the hand's laser
+        const float k2 = s.k * s.k;
+        M4 inv = identity();
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) inv.m[r][c] = stage.m[c][r] / k2;
+            inv.m[r][3] = 0.0f;
+            for (int c = 0; c < 3; c++) inv.m[r][3] -= inv.m[r][c] * stage.m[c][3];
+        }
+        s.worldFromRoom = inv;
+        s.worldFromRoomValid = true;
+    }
     s.tableValid = true;
     s.cullViewValid = false;
 
@@ -1988,9 +2012,10 @@ bool pc_vr_paused(void) { return wq_xr_paused(); }
 bool pc_vr_value(const char* key, char* out, int size) { return wq_xr_value(key, out, size); }
 const char* pc_vr_perf_preset(void) { return wq_xr_perf_preset(); }
 int pc_vr_resolution(int* base) { return wq_xr_resolution(base); }
+float pc_vr_eye_aspect(float windowAspect) { return wq_xr_eye_aspect(windowAspect); }
 // The immersive mode's laser: the hand's ray from the room into the world of the last frame drawn
 int pc_vr_laser(float* origin, float* direction) {
-    if (!s.immersiveMode || !s.immersive || !s.laserAim || !s.worldFromRoomValid) return 0;
+    if (!s.laserAim || !s.worldFromRoomValid) return 0;
     float o[3], d[3];
     if (!wq_xr_laser_ray(o, d)) return 0;
     xform(s.worldFromRoom, o, origin);
@@ -2002,12 +2027,32 @@ int pc_vr_laser(float* origin, float* direction) {
     const float len = std::sqrt(dw[0] * dw[0] + dw[1] * dw[1] + dw[2] * dw[2]);
     if (len < 1e-6f) return 0;
     for (int r = 0; r < 3; r++) direction[r] = dw[r] / len;
+    // 2.5: the hand in front of the window (or above the model) is behind the game camera, maybe in a wall there: the
+    // line starts where it passes the camera's eye (its plane across the view), never behind its start
+    s.laserAdvance = 0.0f;
+    if (view_class* view = dComIfGd_getView(); view != nullptr && !s.immersive) {
+        const cXyz& e = view->mLookat.mEye;
+        const cXyz& c = view->mLookat.mCenter;
+        float f[3] = {c.x - e.x, c.y - e.y, c.z - e.z};
+        const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        const float fd = fl > 1e-3f ? (f[0] * direction[0] + f[1] * direction[1] + f[2] * direction[2]) / fl : 0.0f;
+        if (s.window && fd > 0.1f) {
+            const float t = ((e.x - origin[0]) * f[0] + (e.y - origin[1]) * f[1] + (e.z - origin[2]) * f[2]) / fl / fd;
+            if (t > 0.0f) {
+                for (int r = 0; r < 3; r++) origin[r] += direction[r] * t;
+                s.laserAdvance = t;
+            }
+        }
+    }
     return 1;
 }
 
-void pc_vr_laser_hit(float units) { s.laserUnits = units; }
+void pc_vr_laser_hit(float units) { s.laserUnits = units + s.laserAdvance; }
 
 int pc_vr_immersive(void) { return s.immersiveMode ? 1 : 0; }
+int pc_vr_hand_aim(void) { return s.handAimMode ? 1 : 0; }
+int pc_vr_laser_aim(void) { return s.laserAim ? 1 : 0; }
+void pc_vr_gpu_gate(void) { wq_xr_gpu_gate(); }
 
 const char* pc_vr_resolution_key(void) { return wq_xr_resolution_key(); }
 void pc_vr_menu_state(bool open, float width, float height, bool hovered) {
@@ -2239,10 +2284,12 @@ void ambientFacingDelta(const float p[3], const float at[3], Mtx out, float size
 // 1 m of the screen's middle, on the room's floor; the forest fireflies floating around the head, in a
 // ring 0.5-1.5 m from it, from 0.4 m below the eyes to 0.3 m above them (the characters, the animals and
 // the Helmaroc King: ambientFacingAt).
-void ambientPlace(int kind, const float p[3], float d[3]) {
-    float r[3];
-    xform(sAmbient.stageWorld, p, r);
-    d[0] = d[1] = d[2] = 0.0f;
+// 2.5: by groups (ambientGroups): each kind's group (the seagulls, the floor's crabs and small birds, the fireflies)
+// has its middle placed that way, and each actor keeps its offset from it at the scale of its own model (the gaps
+// between them as the game's, to their size); before, each was brought into the ring alone, and those in the same
+// direction at another distance or height (the seagulls following the boat) landed on one another.
+void ambientPlaceRoom(int kind, const float r[3], float out[3]) {
+    out[0] = r[0], out[1] = r[1], out[2] = r[2];
     if (kind == 0 || kind == 1) {
         const float* h = sAmbient.headPos;
         float vx = r[0] - h[0], vz = r[2] - h[2];
@@ -2250,32 +2297,98 @@ void ambientPlace(int kind, const float p[3], float d[3]) {
         if (l < 1e-3f) vx = 0.0f, vz = -1.0f;
         // (vx, vz) is already a unit vector when right under the head (1.1.2: it was divided by 1e-3)
         const float ring = std::clamp(0.6f + 0.05f * l, 0.6f, 1.6f) / (l < 1e-3f ? 1.0f : l);
-        const float y = h[1] + 0.3f + std::clamp(0.05f * (r[1] - h[1]), 0.0f, 0.5f);
-        d[0] = h[0] + vx * ring - r[0];
-        d[1] = y - r[1];
-        d[2] = h[2] + vz * ring - r[2];
+        out[0] = h[0] + vx * ring;
+        out[1] = h[1] + 0.3f + std::clamp(0.05f * (r[1] - h[1]), 0.0f, 0.5f);
+        out[2] = h[2] + vz * ring;
     } else if (kind == 2 || kind == 3) {
         const float reach = 1.0f;
         const float* m = sAmbient.screenMid;
         float vx = r[0] - m[0], vz = r[2] - m[2];
         const float l = std::sqrt(vx * vx + vz * vz);
         const float f = l > reach ? reach / l : 1.0f;
-        d[0] = m[0] + vx * f - r[0];
-        d[1] = sAmbient.floorY - r[1];  // on the room's floor
-        d[2] = m[2] + vz * f - r[2];
+        out[0] = m[0] + vx * f;
+        out[1] = sAmbient.floorY;  // on the room's floor
+        out[2] = m[2] + vz * f;
     } else if (kind == 7) {
         // its height over the game's ground (some 50 units, swaying) kept, small, about the eyes
         const float* h = sAmbient.headPos;
         float vx = r[0] - h[0], vz = r[2] - h[2];
         const float l = std::sqrt(vx * vx + vz * vz);
         if (l < 1e-3f) vx = 0.0f, vz = -1.0f;
-        // (vx, vz) is already a unit vector when right under the head (1.1.2: it was divided by 1e-3)
         const float ring = std::clamp(0.5f + 0.1f * l, 0.5f, 1.5f) / (l < 1e-3f ? 1.0f : l);
-        const float y = h[1] - 0.1f + std::clamp(0.1f * (r[1] - h[1]), -0.3f, 0.4f);
-        d[0] = h[0] + vx * ring - r[0];
-        d[1] = y - r[1];
-        d[2] = h[2] + vz * ring - r[2];
+        out[0] = h[0] + vx * ring;
+        out[1] = h[1] - 0.1f + std::clamp(0.1f * (r[1] - h[1]), -0.3f, 0.4f);
+        out[2] = h[2] + vz * ring;
     }
+}
+
+// 2.5: the groups: 0 the seagulls (kinds 0, 1), 1 the floor's (2, 3), 2 the forest fireflies (7)
+int ambientGroupOf(int kind) { return kind == 0 || kind == 1 ? 0 : kind == 2 || kind == 3 ? 1 : kind == 7 ? 2 : -1; }
+struct AmbientGroup {
+    bool valid = false;
+    float mid[3] = {0, 0, 0};  // the group's middle where the anchored world puts it (the room)
+    float at[3] = {0, 0, 0};   // and where it goes
+    float s = 1.0f;            // the offsets' scale from the middle
+};
+AmbientGroup sGroups[3];
+constexpr float kGroupSpread[3] = {1.0f, 0.9f, 0.9f};  // m: the farthest from the middle, at most
+
+// Each group's middle, where it goes and its offsets' scale, for this frame's actors (sAmbient.pos)
+void ambientGroups() {
+    float sum[3][3] = {};
+    int n[3] = {};
+    float rs[25][3];
+    for (int j = 0; j < sAmbient.nActors; j++) {
+        xform(sAmbient.stageWorld, sAmbient.pos[j], rs[j]);
+        const int g = ambientGroupOf(sAmbient.kinds[j]);
+        if (g < 0) continue;
+        for (int c = 0; c < 3; c++) sum[g][c] += rs[j][c];
+        n[g]++;
+    }
+    for (int g = 0; g < 3; g++) {
+        AmbientGroup& G = sGroups[g];
+        G.valid = n[g] > 0;
+        if (!G.valid) continue;
+        for (int c = 0; c < 3; c++) G.mid[c] = sum[g][c] / n[g];
+        ambientPlaceRoom(g == 0 ? 0 : g == 1 ? 2 : 7, G.mid, G.at);
+        // the models' own scale (the gaps as the game's to their size), less when the group would spread too far
+        float far = 0.0f;
+        for (int j = 0; j < sAmbient.nActors; j++) {
+            if (ambientGroupOf(sAmbient.kinds[j]) != g) continue;
+            const float dx = rs[j][0] - G.mid[0], dy = g == 1 ? 0.0f : rs[j][1] - G.mid[1], dz = rs[j][2] - G.mid[2];
+            far = std::max(far, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        const float size = g == 0 ? kGullSize : g == 1 ? kAmbientSize : kFireflySize;
+        G.s = far * size > kGroupSpread[g] ? kGroupSpread[g] / far : size;
+    }
+}
+
+void ambientPlace(int kind, const float p[3], float d[3]) {
+    float r[3];
+    xform(sAmbient.stageWorld, p, r);
+    d[0] = d[1] = d[2] = 0.0f;
+    const int g = ambientGroupOf(kind);
+    if (g < 0) return;
+    const AmbientGroup& G = sGroups[g];
+    float to[3];
+    if (!G.valid) {
+        ambientPlaceRoom(kind, r, to);
+    } else {
+        for (int c = 0; c < 3; c++) to[c] = G.at[c] + G.s * (r[c] - G.mid[c]);
+        if (g == 1) to[1] = sAmbient.floorY;  // on the room's floor, all of them
+        const float* h = sAmbient.headPos;
+        if (g == 0) to[1] = std::max(to[1], h[1] + 0.15f);  // never at the eyes
+        if (g != 1) {
+            // never in the head: 0.35 m from it at least, on the ground
+            const float vx = to[0] - h[0], vz = to[2] - h[2], l = std::sqrt(vx * vx + vz * vz);
+            const float minL = 0.35f;
+            if (l < minL) {
+                const float ux = l > 1e-3f ? vx / l : 0.0f, uz = l > 1e-3f ? vz / l : -1.0f;
+                to[0] = h[0] + ux * minL, to[2] = h[2] + uz * minL;
+            }
+        }
+    }
+    for (int c = 0; c < 3; c++) d[c] = to[c] - r[c];
 }
 
 // The weather's particles around the player (1.0.8): their own middle (`mid`, the world) at the head
@@ -2320,7 +2433,7 @@ void ambientWindMid(const float eye[3], float out[3]) {
     memcpy(out, sAmbient.windMid, sizeof(sAmbient.windMid));
 }
 
-constexpr float kHousiSize = 3.0f;  // the spores in the room: their quads this many times as large
+constexpr float kHousiSize = 1.5f;  // the spores in the room: their quads this many times as large (2.5: half of 3)
 constexpr float kMoyaAlpha = 1.5f;   // the moya mist in the room: its alpha this much of the game's
 constexpr float kMoyaLift = -0.6f;   // and its middle this far from the eyes (metres, below them)
 
@@ -2408,6 +2521,7 @@ void pc_vr_ambient_draw(void) {
         return;
     }
     sAmbient.drawn++;
+    if (sAmbient.placed) ambientGroups();  // 2.5: the groups' places for this frame's actors
     GXSetProjection(view->mProjMtx, GX_PERSPECTIVE);
     // the window's see-through and clip plane would cut the ambience: off meanwhile
     if (sSeeOn) AuroraSetSeeThrough(nullptr);
@@ -2608,8 +2722,12 @@ bool pc_vr_paused(void) { return false; }
 bool pc_vr_value(const char*, char*, int) { return false; }
 const char* pc_vr_perf_preset(void) { return ""; }
 int pc_vr_resolution(int*) { return -1; }
+float pc_vr_eye_aspect(float) { return 0.0f; }
 int pc_vr_laser(float*, float*) { return 0; }
 int pc_vr_immersive(void) { return 0; }
+int pc_vr_hand_aim(void) { return 0; }
+int pc_vr_laser_aim(void) { return 0; }
+void pc_vr_gpu_gate(void) {}
 void pc_vr_laser_hit(float) {}
 const char* pc_vr_resolution_key(void) { return "resolution"; }
 void pc_vr_menu_state(bool, float, float, bool) {}

@@ -55,6 +55,11 @@ struct Config {
 };
 
 extern Config gConfig;
+// The game window's shape in pixels (width / height, Aurora's surface: in the headset 4128x2208), set once
+// Aurora is up (pc_main.cpp); 0 before. The VR eye_aspect keeps the 2D's panels at this shape (pc_menu.cpp).
+extern float gWindowAspect;
+// Stages created so far (pc_stage_created, pc_frame.cpp): a load, even of the stage already there. The game thread.
+extern unsigned gStageSerial;
 
 // Blocks the calling thread for good (pause(); Horizon has none, so a sleep loop there).
 [[noreturn]] void waitForever();

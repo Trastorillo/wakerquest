@@ -92,6 +92,15 @@ constexpr uint64_t kHitchNs = 100000000ull;  // a frame this long in a window: o
 constexpr unsigned kUpWindows = 10;      // the wait to go up before xr.ini's dynres_up_s is read
 constexpr unsigned kUpWindowsMax = 120;
 constexpr uint64_t kSettleNs = 2 * kSecondNs;         // after a step: the resize's hitch
+// 2.5: after a stage is created (a load, even of the stage already there: pc::gStageSerial), and after the session
+// gets the focus back (the system's menu, the headset taken off): its pipelines, textures and the headset's buffers
+// made anew keep the headset from showing frames for a few seconds while the game runs at 30 and the GPU is half
+// idle (2.5's test: "6.7 fps, shown 5.1, GPU 49%" right after the sea's load, 1728 -> 1382 lines for nothing; and
+// "12.0 fps, shown 10.0" with the session no longer focused, just before quitting)
+constexpr uint64_t kStageSettleNs = 6 * kSecondNs;
+// 2.5: a second under the low rate with the game itself at it or over and the GPU under this: the headset did not
+// show the frames for another reason (a load's aftermath, pipelines built); fewer lines would not help
+constexpr float kNotGpuBusy = 70.0f;
 constexpr uint64_t kUnstableNs = 20 * kSecondNs;      // a step down this soon after a step up
 constexpr uint64_t kStableNs = 60 * kSecondNs;        // a level held this long: the wait back to 10 s
 constexpr uint64_t kNoGainHoldNs = 30 * kSecondNs;    // no gain from a step down: no more for this long
@@ -396,6 +405,20 @@ int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int ther
         return s.level;
     }
     const uint64_t now = pc::monotonicNs();
+    // 2.5: a stage created or the focus lost (kStageSettleNs): nothing counted while unfocused and for a while after
+    // either, the counts in a row from zero
+    {
+        static unsigned stageSerial = 0;
+        static uint64_t settleFromNs = 0;
+        if (pc::gStageSerial != stageSerial || !wq_xr_focused()) {
+            stageSerial = pc::gStageSerial;
+            settleFromNs = now;
+        }
+        if (settleFromNs != 0 && now - settleFromNs < kStageSettleNs) {
+            resetCount();  // (the counts in a row too)
+            return s.level;
+        }
+    }
     const uint64_t dt = s.lastNs != 0 ? now - s.lastNs : 0;
     s.lastNs = now;
     if (dt == 0 || now - s.changeNs < kSettleNs) {
@@ -473,6 +496,8 @@ int dynresLevel(const WqXrTable& table, int lines, int base, bool idle, int ther
     }
     if (fps < lowFps && hitch && steadyFps >= lowFps) {
         s.low = s.high = 0;  // a hitch (a pipeline built, a short load) in an otherwise steady second
+    } else if (fps < lowFps && gameFps >= lowFps && busy >= 0.0f && busy < kNotGpuBusy) {
+        s.low = s.high = 0;  // 2.5: the game at its rate, the GPU half idle: not the GPU (kNotGpuBusy)
     } else if (fps < lowFps) {
         s.high = 0;
         s.low++;

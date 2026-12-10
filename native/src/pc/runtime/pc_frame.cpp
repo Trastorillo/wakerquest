@@ -1330,6 +1330,8 @@ void pc_frame_pace(unsigned long long periodNs) {
             sLimiter.Reset();
         }
         sLimiter.Sleep(periodNs);
+        // 2.5 (gpu_gate, VR): the headset still waiting for the GPU: wait for it too (part of the pace wait)
+        pc_vr_gpu_gate();
     }
     sPaceEndNs = monotonicNs();
     sFrameWaitNs += sPaceEndNs - sPaceStartNs;
@@ -1838,6 +1840,7 @@ void pc_opening_scene_called(void) {
 }
 
 void pc_stage_created(const char* stageName, int roomNo, int stageFiles, int hasDzs) {
+    pc::gStageSerial++;
     const char* name = stageName != nullptr ? stageName : "(null)";
     writef(STDERR_FILENO, "[cos] stage: %s room %d created at frame %u; Stage archive %d files, "
                           "stage.dzs %s\n",

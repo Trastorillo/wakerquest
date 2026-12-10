@@ -264,6 +264,9 @@ void pc_aurora_init(int argc, char* argv[]) {
         }
     });
 #endif
+    if (info.windowSize.native_fb_width > 0 && info.windowSize.native_fb_height > 0) {
+        gWindowAspect = (float)info.windowSize.native_fb_width / (float)info.windowSize.native_fb_height;
+    }
     applyFrameBufferScale(info.windowSize);
     if (pc_aspect_wide()) {
         // The game draws an anamorphic picture into the 640x480 EFB (pc_aspect.h): Aurora presents

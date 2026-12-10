@@ -52,6 +52,13 @@ constexpr int kGridX = 160, kGridY = 90;  // the fixed grid's vertices per eye (
 // the fine grid (reprojection_grid 1): a vertex every kFineStep texels of the eye's depth (more for a depth over
 // kFineSpan texels on a side, so it stays about 300 x 300 at most), on their centres
 constexpr int kFineStep = 3, kFineSpan = 300;
+// 2.5: and at most about kFineVerts vertices an eye whatever its shape: with eye_aspect the eyes are nearly square, and
+// 300 on the long side gave 110-158 thousand triangles an eye (65-80 thousand before), 1.4-2.2 ms a headset frame
+constexpr int kFineVerts = 45000;
+// 2.5: no new picture and the eyes within kReuseM of where the last pass put them (mode 1: only their position is
+// reprojected): the last pass's image shown again, not drawn anew (the compositor turns it to the eye as before).
+// 0.5 mm moves a point 1 m away by ~0.03 degrees, well under a pixel
+constexpr float kReuseM = 0.0005f;
 constexpr float kNear = 0.01f;            // m: nearer than this is clipped
 constexpr int kQueries = 4;               // GPU timer queries in flight
 constexpr float kWiden = 1.1f;            // mode 2: the drawn frustum's tangents widened by this about its middle
@@ -152,12 +159,24 @@ struct State {
     uint32_t cellGpuSamples = 0, cellRuns = 0;
     bool failed = false;  // the program or the swapchain could not be made: off until turned on again
     // the pass's cost: GPU (EXT_disjoint_timer_query) or the CPU's submission
+    // 2.5: the last pass drawn is in the swapchain (its last image released): what lastPass shows when a frame
+    // cannot be reprojected, the screen swapchain no longer having the eyes of a captured frame
+    uint32_t lastPassShown = 0;  // 2.5: lastPass's uses (since the start)
+    bool lastShown = false;
     bool timer = false;
     GLuint queries[kQueries] = {};
     bool queryBusy[kQueries] = {};
     int queryNext = 0;
     uint64_t gpuNs = 0, cpuNs = 0;
     uint32_t gpuSamples = 0, drawn = 0, fallbacks = 0, captures = 0;
+    // 2.5 (kReuseM): the last pass, to show again while nothing it depends on has changed
+    bool lastValid = false;
+    uint32_t captureSerial = 0, lastCapture = 0;  // commits, never reset (captures is the log's, every 5 s)
+    XrVector3f lastEyePos[2]{};
+    XrPosef lastWindow{};
+    bool lastHasWindow = false;
+    XrCompositionLayerProjectionView lastViews[2]{};
+    uint32_t reused = 0;
     uint64_t logAt = 0;
 };
 State g;
@@ -993,6 +1012,7 @@ GridDims gridFor(int dw, int dh) {
     }
     d.fine = true;
     d.step = std::max(kFineStep, (std::max(dw, dh) + kFineSpan - 1) / kFineSpan);
+    d.step = std::max(d.step, int(std::ceil(std::sqrt(double(dw) * double(dh) / double(kFineVerts)))));
     // the inner vertices on the texel centres t0, t0 + step, ... up to the last texel, the leftover split on
     // both sides
     d.t0x = ((dw - 1) % d.step) / 2;
@@ -1154,6 +1174,8 @@ void dropImports() {
 }
 
 void dropSwapchain() {
+    g.lastValid = false;  // (2.5: its image gone)
+    g.lastShown = false;
     if (g.chain != XR_NULL_HANDLE) xrDestroySwapchain(g.chain);
     g.chain = XR_NULL_HANDLE;
     g.images.clear();
@@ -1326,9 +1348,9 @@ void maybeLog() {
              g.grid.ny, edges == 0 ? "-" : fine ? "1 fine edges" : "0 cut (2.2)");
     if (g.gpuSamples > 0) {
         const double grid = double(g.gpuNs) / 1e6 / g.gpuSamples;
-        rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
-             "frame shown), %u Aurora frames captured; GPU %.2f ms a pass, CPU %.2f ms",
-             g.mode, g.refine, edges, gridText, g.drawn, secs, g.fallbacks, g.captures, grid,
+        rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u of them the last pass "
+             "again; %u not: no depth for the frame shown), %u Aurora frames captured; GPU %.2f ms a pass, CPU %.2f ms",
+             g.mode, g.refine, edges, gridText, g.drawn + g.reused, secs, g.reused, g.fallbacks, g.captures, grid,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
         // the edges' cells, once per captured frame: their time each, and spread over the headset frames
         if (edges > 0 && g.cellGpuSamples > 0 && g.drawn > 0) {
@@ -1341,12 +1363,12 @@ void maybeLog() {
         }
     } else {
         rlog("mode %d (refine %d, edges %d, %s), %u headset frames reprojected in %.1f s (%u not: no depth for the "
-             "frame shown), %u Aurora frames captured; CPU %.2f ms a pass (no GPU timer)",
-             g.mode, g.refine, edges, gridText, g.drawn, secs, g.fallbacks, g.captures,
+             "frame shown; %u the last pass again), %u Aurora frames captured; CPU %.2f ms a pass (no GPU timer)",
+             g.mode, g.refine, edges, gridText, g.drawn + g.reused, secs, g.fallbacks, g.reused, g.captures,
              g.drawn ? double(g.cpuNs) / 1e6 / g.drawn : 0.0);
     }
     g.gpuNs = g.cpuNs = g.cellGpuNs = 0;
-    g.gpuSamples = g.drawn = g.fallbacks = g.captures = g.cellGpuSamples = g.cellRuns = 0;
+    g.gpuSamples = g.drawn = g.fallbacks = g.captures = g.cellGpuSamples = g.cellRuns = g.reused = 0;
 }
 
 }  // namespace
@@ -1360,17 +1382,27 @@ void init(const Egl& egl) {
 
 int mode() { return g.mode; }
 
+bool lastPass(XrCompositionLayerProjectionView views[2]) {
+    if (!g.lastShown || g.chain == XR_NULL_HANDLE || g.lastViews[0].subImage.swapchain != g.chain) return false;
+    views[0] = g.lastViews[0];
+    views[1] = g.lastViews[1];
+    g.lastPassShown++;
+    return true;
+}
+
 void configure(XrSession session, int m, int refine, int edges, int grid, int edgeMode) {
     (void)session;
     grid = std::clamp(grid, 0, 1);
     if (grid != g.gridMode) {
         g.gridMode = grid;  // (the index buffer follows at the next pass: ensureGrid)
+        g.lastValid = false;  // (2.5: the last pass drawn otherwise)
         if (m > 0)
             rlog("grid %s", grid == 0 ? "fixed (160 x 90, as 2.1)" : "fine (on the depth's texel centres)");
     }
     refine = std::clamp(refine, 0, 3);
     if (refine != g.refine) {
         g.refine = refine;
+        g.lastValid = false;  // (2.5: the last pass drawn otherwise)
         if (m > 0)
             rlog("refinement %s", refine == 0 ? "off (the grid's uv)"
                                   : refine == 1 ? "on"
@@ -1380,6 +1412,7 @@ void configure(XrSession session, int m, int refine, int edges, int grid, int ed
     edges = std::clamp(edges, 0, 2);
     if (edges != g.edges) {
         g.edges = edges;
+        g.lastValid = false;  // (2.5: the last pass drawn otherwise)
         if (m > 0)
             rlog("edges %s%s", edges == 0 ? "off (the grid alone)"
                                : edges == 1 ? "on (near and far layers)"
@@ -1389,6 +1422,7 @@ void configure(XrSession session, int m, int refine, int edges, int grid, int ed
     edgeMode = std::clamp(edgeMode, 0, 1);
     if (edgeMode != g.edgeMode) {
         g.edgeMode = edgeMode;
+        g.lastValid = false;  // (2.5: the last pass drawn otherwise)
         if (m > 0)
             rlog("edge mode %s", edgeMode == 0 ? "0 (cut: the near and far layers, as 2.2)"
                                                : "1 (fine edges: each edge pixel along its line of sight)");
@@ -1397,6 +1431,7 @@ void configure(XrSession session, int m, int refine, int edges, int grid, int ed
     if (m == g.mode) return;
     const bool wasOn = g.mode > 0;
     g.mode = m;
+    g.lastValid = false;  // (2.5: the last pass drawn otherwise)
     if (m > 0 && !g.ready) {
         rlog("no EGL image support: stays off");
         g.mode = 0;
@@ -1497,6 +1532,7 @@ void commit(bool captured, uint32_t tag, const XrPosef drawn[2], const XrFovf& d
         }
     }
     g.pendingColor = g.pendingDepth = false;
+    g.captureSerial++;  // (any commit: what the last pass showed is no longer this frame's)
     if (g.valid) {
         g.captures++;
         g.cellsDirty = true;  // the edges' cells are this capture's depth, eyes and window
@@ -1540,6 +1576,33 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
         fail("the swapchain");
         return false;
     }
+    // 2.5: the last pass again (kReuseM): the same capture, grid, programs and output, the window where it was, and
+    // both eyes within kReuseM of the positions it was drawn for. Its views as they were: the swapchain still holds
+    // its image (the last one released)
+    if (g.mode == 1 && g.lastValid && g.lastCapture == g.captureSerial && !g.cellsDirty &&
+        g.lastViews[0].subImage.swapchain == g.chain && g.lastViews[0].subImage.imageRect.extent.width == int32_t(g.eyeW) &&
+        g.lastViews[0].subImage.imageRect.extent.height == int32_t(g.eyeH) && g.lastHasWindow == (window != nullptr)) {
+        auto near = [](const XrVector3f& a, const XrVector3f& b, float d) {
+            const float x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+            return x * x + y * y + z * z <= d * d;
+        };
+        bool same = near(now[0].pose.position, g.lastEyePos[0], kReuseM) && near(now[1].pose.position, g.lastEyePos[1], kReuseM);
+        if (same && window != nullptr) {
+            const XrPosef& a = *window;
+            const XrPosef& b = g.lastWindow;
+            same = near(a.position, b.position, 1e-5f) && std::fabs(a.orientation.x - b.orientation.x) < 1e-6f &&
+                   std::fabs(a.orientation.y - b.orientation.y) < 1e-6f &&
+                   std::fabs(a.orientation.z - b.orientation.z) < 1e-6f &&
+                   std::fabs(a.orientation.w - b.orientation.w) < 1e-6f;
+        }
+        if (same) {
+            views[0] = g.lastViews[0];
+            views[1] = g.lastViews[1];
+            g.reused++;
+            return true;
+        }
+    }
+    g.lastValid = false;  // (set again once this pass is drawn)
     const XrPosef* drawn = g.capPose;
     const XrFovf drawnFov = g.capFov;
     uint32_t idx = 0;
@@ -1550,6 +1613,7 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     if (XR_FAILED(xrWaitSwapchainImage(g.chain, &wait))) {
         XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(g.chain, &rel);
+        g.lastShown = false;  // (an image released undrawn: the last one no longer the last pass)
         return false;
     }
     const uint64_t cpuStart = nowNs();  // (after the wait for the compositor's image)
@@ -1771,6 +1835,16 @@ bool render(XrSession session, XrSpace space, XrTime time, uint32_t tag, bool sr
     xrReleaseSwapchainImage(g.chain, &rel);
     g.cpuNs += nowNs() - cpuStart;
     g.drawn++;
+    // 2.5 (kReuseM): this pass, to show again
+    g.lastValid = true;
+    g.lastShown = true;
+    g.lastCapture = g.captureSerial;
+    g.lastEyePos[0] = now[0].pose.position;
+    g.lastEyePos[1] = now[1].pose.position;
+    g.lastHasWindow = window != nullptr;
+    if (window != nullptr) g.lastWindow = *window;
+    g.lastViews[0] = views[0];
+    g.lastViews[1] = views[1];
     return true;
 }
 

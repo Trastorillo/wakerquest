@@ -31,6 +31,8 @@
 namespace pc {
 
 Config gConfig;
+float gWindowAspect = 0.f;
+unsigned gStageSerial = 0;
 
 namespace {
 

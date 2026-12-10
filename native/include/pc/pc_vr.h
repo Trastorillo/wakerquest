@@ -41,6 +41,9 @@ const char* pc_vr_perf_preset(void);
    elsewhere). Every frame (pc_menu.cpp syncVrResolution). */
 int pc_vr_resolution(int* base);
 const char* pc_vr_resolution_key(void);
+/* 2.5 (xr.ini eye_aspect): the shape (width / height) Aurora's buffer should have now, 0 for the window's
+   (windowAspect, given). Every frame (pc_menu.cpp syncVrEyeAspect). */
+float pc_vr_eye_aspect(float windowAspect);
 /* The dynamic resolution in the headset (pc_vr_dynres.cpp, xr.ini dynres; off by default): the lines to
    draw with for the mode's `lines` (base: its xr.ini key's value; a change starts over at the top), fewer
    while the game's frame rate stays low. idle: frames not counted (a menu or the headset's panel open,
@@ -119,6 +122,14 @@ void pc_vr_ambient_draw(void);
 int pc_vr_laser(float* origin, float* direction);
 /* 1 in the immersive mode: the bow and the boomerang aim by the hand, with no first-person camera (1.3.5). */
 int pc_vr_immersive(void);
+/* 2.5: aiming with the hand in the room: the immersive mode or the model (not the window, which keeps the game's
+   first-person aim): the bow, the boomerang, the hookshot and the grappling hook stay in the third person, the
+   camera as it was (the boomerang's way since 1.3.4), the game's own sight not drawn. */
+int pc_vr_hand_aim(void);
+/* 2.5: the hand's laser aims (any mode that has it): the game's own sight not drawn. */
+int pc_vr_laser_aim(void);
+/* 2.5 (gpu_gate): before a new game frame, the wait for the GPU while the headset waits for it (0 outside VR). */
+void pc_vr_gpu_gate(void);
 void pc_vr_laser_hit(float units);
 struct PcVrFlower {
     const void* id;

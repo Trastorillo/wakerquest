@@ -151,7 +151,7 @@ struct Settings {
     int stereoResolution = -1;    // the 3D draws every frame twice: 972 (0.90) in a new file
     int windowResolution = -1;    // the window draws a wider view per eye: 864 (0.80) in a new file; 2.4.1: at most
                                   // kWindowResolutionMax (1296, 1.20; 0 too)
-    int dioramaResolution = -1;   // the bubble's own (resolution's while the file has none; 918 in a new file)
+    int dioramaResolution = -1;   // the bubble's own (resolution's while the file has none; 1728 in a new file, 2.5)
     // 2.2: the window at window_resolution whatever its width (only the dynamic resolution lowers it); 1 =
     // fewer lines past kWindowRefWidth (windowLines), as up to 2.1.1: the player saw two resolutions only,
     // and a lower one as the window grew
@@ -205,7 +205,15 @@ struct Settings {
     float immersiveLink = 0.30f;   // m, Link's height: how large the world is around the player
     float immersiveDepth = 0.0f;   // m, the camera moved forward (grip izquierdo + stick izquierdo)
     float immersiveLift = 0.0f;    // m, the camera raised (grip derecho + stick izquierdo)
-    int immersiveResolution = 1512;  // lines (2.2; 1080 before)
+    int immersiveResolution = 1728;  // lines (2.5, with eye_aspect; 1512 in 2.2, 1080 before)
+    // 2.5: in the immersive mode and the model (the head's frustum) each eye's picture as wide as that frustum
+    // (wq_xr_eye_aspect), not as the window's shape (1.87:1, which drew ~1.6 times the pixels across that the
+    // eye sees): fewer pixels at the same lines. eye_aspect 0: as before
+    bool eyeAspect = true;
+    // 2.5 (gpu_gate): the game waits (at most gpu_gate_ms) before a new frame while the headset still waits for the
+    // GPU to finish one it took: no frame drawn only to be replaced before shown (wq_xr_gpu_gate). 0: as before
+    bool gpuGate = false;  // (off: the game's speed is its frame rate, so it cannot wait long enough to help)
+    float gpuGateMs = 12.0f;
     bool roofOpen = false;
     float roofWall = 1.0f;    // m above the floor, the walls once down
     float roofRadius = 2.5f;  // m around the room's middle, where they stand
@@ -367,7 +375,7 @@ const char kDefaultSettings[] =
     "resolution = 1404\n"
     "stereo_resolution = 972\n"
     "window_resolution = 864\n"
-    "diorama_resolution = 918\n"
+    "diorama_resolution = 1728\n"
     "# The window up to 2.2 m wide, always at window_resolution (only dynres and thermal_dynres lower it);\n"
     "# window_res_by_size 1 = past 1.6 m it draws with fewer lines (as 1.6 / width, down to 648).\n"
     "window_res_by_size = 0\n"
@@ -487,7 +495,14 @@ const char kDefaultSettings[] =
     "immersive_link = 0.30\n"
     "immersive_depth = 0\n"
     "immersive_lift = 0\n"
-    "immersive_resolution = 1512\n"
+    "immersive_resolution = 1728\n"
+    "# eye_aspect 1 = in the immersive mode and the model each eye drawn as wide as what it sees (fewer pixels at\n"
+    "# the same lines); 0 = as wide as the window's shape, as before 2.5.\n"
+    "eye_aspect = 1\n"
+    "# gpu_gate 1 = the game waits for the GPU (up to gpu_gate_ms) when it falls behind, instead of drawing frames\n"
+    "# that the headset would never show (less GPU work and heat when the GPU is at its limit); 0 = as before 2.5.\n"
+    "gpu_gate = 0\n"
+    "gpu_gate_ms = 12\n"
     "# ambient_flowers 1 = the flowers on the game's screen in the room, as its characters, each staying where it\n"
     "# first showed while it is on the screen.\n"
     "ambient_flowers = 0\n"
@@ -542,7 +557,7 @@ const PresetKey kPresetKeys[] = {
     {"cpu_low", {"1", "0", "0"}},  // only Ahorro sets the CPU's level (updatePerformance)
     {"resolution", {"864", "1080", "1512"}},
     {"stereo_resolution", {"756", "918", "756"}},  // maximo: 3D at 1404 lines kept the GPU at 99%
-    {"diorama_resolution", {"864", "1080", "1512"}},
+    {"diorama_resolution", {"864", "1080", "1728"}},  // 2.5 (eye_aspect): maximo 1728 (1512 before)
     {"window_resolution", {"756", "864", "1296"}},  // 2.4.1: at most 1296 (1404 before)
     {"bubble_span", {"25", "30", "40"}},
     {"window_draw_distance", {"250", "300", "800"}},
@@ -660,6 +675,9 @@ void applySetting(Settings& s, const char* key, const char* v) {
     else if (!strcmp(key, "immersive_depth")) s.immersiveDepth = clampf(f, -5.0f, 5.0f);
     else if (!strcmp(key, "immersive_lift")) s.immersiveLift = clampf(f, -kWindowLiftMax, kWindowLiftMax);
     else if (!strcmp(key, "immersive_resolution")) s.immersiveResolution = f <= 0.0f ? 0 : int(clampf(f, 480.0f, 2400.0f));
+    else if (!strcmp(key, "eye_aspect")) s.eyeAspect = on;
+    else if (!strcmp(key, "gpu_gate")) s.gpuGate = on;
+    else if (!strcmp(key, "gpu_gate_ms")) s.gpuGateMs = clampf(f, 1.0f, 30.0f);
     else if (!strcmp(key, "roof_open")) s.roofOpen = on;
     // 1.6: down to 0 (without the room, wq_sky.cpp's virtual beach); over the room still 0.3 at least (runFrame)
     else if (!strcmp(key, "roof_wall")) s.roofWall = clampf(f, 0.0f, 2.0f);
@@ -762,7 +780,28 @@ std::atomic<float> s_laserLength{0.0f};
 std::mutex s_laserLock;
 float s_laserRay[6] = {};
 bool s_laserValid = false;
-std::atomic_bool s_bowScreen{false};  // wq_xr_set_bow_screen (1.2.1): aiming the bow, on the giant screen
+std::atomic_bool s_bowScreen{false};
+// 2.5: aiming in the window (not the immersive mode): the laser near the window's edges turns the game camera, as
+// the left stick (the aim's) would: x right, y up (OpenXR's), 0 while it is not near them
+std::atomic<float> s_aimTurnX{0.0f}, s_aimTurnY{0.0f};
+std::atomic_bool s_aimInvert{false};  // 2.5: COS_AIM_INVERT_Y (wq_xr_set_aim_invert): the stick up looks up
+// 2.5 (gpu_gate): a copy of the sync file of the frame the headset took and waits for (-1: none waited for), for the
+// game's thread to wait on (wq_xr_gpu_gate); the waits' count and time, logged with the frames
+std::mutex s_gateLock;
+int s_gateFd = -1;
+std::atomic<uint32_t> s_gateWaits{0}, s_gateTimeouts{0};
+std::atomic<uint64_t> s_gateWaitNs{0};
+void setGateFd(int fd) {
+    const int copy = fd >= 0 ? dup(fd) : -1;
+    std::lock_guard lock{s_gateLock};
+    if (s_gateFd >= 0) close(s_gateFd);
+    s_gateFd = copy;
+}  // wq_xr_set_bow_screen (1.2.1): aiming the bow, on the giant screen
+// 2.5 (eye_aspect): the head's frustum's width / height (locateHead), and the game window's (Aurora's surface,
+// the shape the game's 2D is drawn for), given by the game (wq_xr_eye_aspect); 0 until known
+std::atomic<float> s_headAspect{0.0f};
+std::atomic<float> s_windowAspect{0.0f};
+std::atomic_bool s_focusedShared{false};  // 2.5: the session focused (wq_xr_focused), from the XR thread's events
 // 1.6: the eye switch's picture from the game (wq_xr_set_eye_texture): its four frames as RGBA8, w x h, and
 // whether they changed since the layer last copied them; and its presses (wq_xr_eye_presses)
 std::mutex s_eyeLock;
@@ -828,6 +867,9 @@ std::string settingValue(const Settings& s, const char* key) {
     if (!strcmp(key, "mode_refresh")) return num(float(activeRefresh(s)));
     if (!strcmp(key, "cpu_low")) return flag(s.cpuLow);
     if (!strcmp(key, "window_res_by_size")) return flag(s.windowResBySize);
+    if (!strcmp(key, "eye_aspect")) return flag(s.eyeAspect);
+    if (!strcmp(key, "gpu_gate")) return flag(s.gpuGate);
+    if (!strcmp(key, "gpu_gate_ms")) return num(s.gpuGateMs);
     if (!strcmp(key, "resolution") || !strcmp(key, "stereo_resolution") || !strcmp(key, "window_resolution") ||
         !strcmp(key, "immersive_resolution") ||
         !strcmp(key, "diorama_resolution"))
@@ -968,6 +1010,16 @@ struct Xr {
     std::vector<GLuint> fbos;
     uint32_t screenW = 0, screenH = 0;
     bool srgb = false, haveScreen = false;
+    // 2.5: the screen swapchain's eyes are the newest frame's (false: a captured frame's eyes went to the
+    // reprojection only, wqr::lastPass stands in when it cannot reproject)
+    bool eyesInScreen = true;
+    // 2.5: the copy's GPU time (EXT_disjoint_timer_query): a ring of queries read when done, logged every 600 frames
+    bool copyTimer = false, copyTimerChecked = false;
+    GLuint copyQueries[4] = {};
+    bool copyQueryCaptured[4] = {};
+    uint32_t copyQueryNext = 0, copyQueryRead = 0;
+    double copyMsAll[2] = {0.0, 0.0};  // [0] full copies, [1] the HUD alone (and the reprojection's capture)
+    uint32_t copyCount[2] = {0, 0};
     bool sideBySide = false, stereoFrame = false;  // the swapchain's picture: two eyes wide, both eyes in it
     bool ambientFrame = false;  // Aurora patch 0034: two more eyes, the room's ambience (for frameTag)
     GLuint copyProg = 0;
@@ -1040,6 +1092,11 @@ struct Xr {
     bool whClickWas = false;
     bool grabWindow[2] = {false, false};  // the panel grab began in the window mode (the window's HUD)
     bool whTrigHold[2] = {false, false};  // its trigger kept from the game until let go
+    // 2.5: the model's HUD held by both grips (hudBothGrips): moved by the hands' middle, sized (hud_width) by their
+    // distance while both triggers are held too
+    bool hbOn = false, hbSizing = false;
+    float hbFrom[3] = {0, 0, 0}, hbWidth = 0.9f, hbSpan = 0.0f;
+    XrVector3f hbMid{};
     bool trigWas[2] = {false, false};     // the trigger as updateGrips last saw it (its press, 1.1.5)
     // 1.6: the eye switch over the giant screen or the window (updateEyeSwitch, eyeSwitchLayers): where it
     // floated last frame (0 nowhere, 1 over the screen, 2 over the window), its pose, the right hand's ray on it
@@ -2051,6 +2108,7 @@ void pollEvents() {
                 break;
             }
             s.focused = sc.state == XR_SESSION_STATE_FOCUSED;
+            s_focusedShared.store(s.focused);
         } else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
             logInteractionProfiles();
         } else if (ev.type == XR_TYPE_EVENT_DATA_PERF_SETTINGS_EXT) {
@@ -2304,6 +2362,15 @@ void updatePad() {
             const float cs = std::cos(delta), sn = std::sin(delta);
             const XrVector2f turned{m.x * cs + m.y * sn, -m.x * sn + m.y * cs};
             m = turned;
+        }
+    }
+    // 2.5: aiming in the window, the laser at its edges turns the camera (the aim's stick: right turns right; the game's
+    // aim looks down with the stick up, so up at the top edge is the stick down)
+    {
+        const float tx = s_aimTurnX.load(), ty = s_aimTurnY.load();
+        if (tx != 0.0f || ty != 0.0f) {
+            m.x = clampf(m.x + tx, -1.0f, 1.0f);
+            m.y = clampf(s_aimInvert.load() ? m.y + ty : m.y - ty, -1.0f, 1.0f);
         }
     }
     // SDL's Y axes point down, OpenXR's up
@@ -2957,7 +3024,7 @@ void cancelGrab(int h, bool window, bool diorama, bool ambient) {
     } else if (held && (s.dragHands & (1 << h))) {
         const bool shared = (s.dragHands & (1 << other)) != 0;
         if (!shared) {
-            if (s.dragAmbient || (!window && !diorama && ambient && st.ambientMove && !s.aimScreen)) {
+            if (s.dragAmbient || (!diorama && !(window && st.immersive) && ambient && st.ambientMove && !s.aimScreen)) {
                 st.ambientX = was.ambientX, st.ambientY = was.ambientY, st.ambientZ = was.ambientZ;
                 st.ambientYaw = was.ambientYaw, st.ambientScale = was.ambientScale;
             } else if (window) {
@@ -3077,6 +3144,63 @@ void windowHudGrips(const XrSpaceLocation loc[2], const bool valid[2], bool clic
         if (hands == 3 && s.whSpan > 0.05f) st.windowHudScale = clampf(s.whScale * span / s.whSpan, 0.2f, 5.0f);
     }
     s.whClickWas = click;
+    publishSettings();
+}
+
+// 2.5: the model's HUD held by both grips (each taken with its ray or hand on it): the hands' middle moves it, and with
+// both triggers held too their distance sizes it (hud_width, its height after it), as the window's HUD by both
+// hands (windowHudGrips). The triggers kept from the game while both hold it. Saved (hud_pose, hud_width) when a hand
+// lets go; the hand still holding it moves it from there.
+void hudBothGrips(const XrSpaceLocation loc[2], const bool valid[2]) {
+    Settings& st = s.settings;
+    const bool both = s.grabbed[0] == 1 && s.grabbed[1] == 1 && !s.grabWindow[0] && !s.grabWindow[1] && valid[0] &&
+                      valid[1];
+    const XrVector3f a = loc[0].pose.position, b = loc[1].pose.position;
+    const XrVector3f mid = vscale(vadd(a, b), 0.5f);
+    const float span = std::sqrt(vdot(vsub(b, a), vsub(b, a)));
+    const bool sizing = both && s.trig[0] > 0.6f && s.trig[1] > 0.6f;
+    if (both != s.hbOn || (both && sizing != s.hbSizing)) {
+        if (both) {
+            // from here: where it is and its size now, the hands where they are
+            memcpy(s.hbFrom, st.hudPose, sizeof(s.hbFrom));
+            s.hbWidth = st.hudWidth;
+            s.hbMid = mid;
+            s.hbSpan = span;
+            if (!s.hbOn) xrlog("grip: both hands on the HUD (both triggers too: its size)");
+        } else {
+            // a hand let go: saved; the other one, if it still holds it, moves it from where it is now
+            char v[64];
+            snprintf(v, sizeof v, "%.3f,%.3f,%.3f,%.1f", st.hudPose[0], st.hudPose[1], st.hudPose[2], st.hudPose[3]);
+            wq_xr_set("hud_pose", v);
+            snprintf(v, sizeof v, "%.3f", st.hudWidth);
+            wq_xr_set("hud_width", v);
+            xrlog("grip: the HUD let go, %.2f m across", st.hudWidth);
+            for (int h = 0; h < 2; h++)
+                if (s.grabbed[h] == 1 && !s.grabWindow[h]) {
+                    s.grabHand[h] = loc[h].pose.position;
+                    for (int i = 0; i < 3; i++) s.grabOffset[h][i] = st.hudPose[i];
+                }
+        }
+        s.hbOn = both;
+        s.hbSizing = sizing;
+    }
+    if (!both) return;
+    for (int h = 0; h < 2; h++) s.whTrigHold[h] = true;  // (the game gets them back once let go and released)
+    const XrVector3f d = vsub(mid, s.hbMid);
+    st.hudPose[0] = s.hbFrom[0] + d.x;
+    st.hudPose[1] = s.hbFrom[1] + d.y;
+    st.hudPose[2] = s.hbFrom[2] + d.z;
+    const XrVector3f head = latestHeadPos();
+    st.hudPose[3] = std::atan2(head.x - st.hudPose[0], head.z - st.hudPose[2]) * 57.2957795f;
+    if (sizing && s.hbSpan > 0.05f) {
+        const float w = clampf(s.hbWidth * span / s.hbSpan, 0.2f, 3.0f);
+        // a tick every 10% of the size it had
+        if (int(std::floor(w / s.hbWidth * 10.0f)) != int(std::floor(st.hudWidth / s.hbWidth * 10.0f))) {
+            pointerHaptic(0, 0.15f);
+            pointerHaptic(1, 0.15f);
+        }
+        st.hudWidth = w;
+    }
     publishSettings();
 }
 
@@ -3206,9 +3330,11 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
         const bool trigPress = trigNow && !s.trigWas[h];
         s.trigWas[h] = trigNow;
         const bool hudMove = window && st.windowHudMove;
+        // 2.5: in the model too, the trigger pressed with the grip held takes the HUD (grip + trigger: the HUD, in
+        // every mode)
         const bool take = !s.grabbed[h] && down &&
                           (hudMove ? !s.gripDown[h]
-                                   : diorama ? !s.gripDown[h]
+                                   : diorama ? !s.gripDown[h] || trigPress
                                              : window && trigNow && (!s.gripDown[h] || trigPress));
         // the trigger on the window's HUD with the grip held, before it takes it: not the game's (it
         // gets its L or R from about half way, the grab at 0.6), 1.1.5
@@ -3217,15 +3343,32 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
             s.whTrigHold[h] = true;
         if (take) {
             // (window_hud_move: only while the HUD shows; else the grip holds the window)
-            const int panel = hudMove ? (s.hudShown ? 1 : 0) : panelUnderHand(h, loc[h].pose.position);
+            int panel = hudMove ? (s.hudShown ? 1 : 0) : panelUnderHand(h, loc[h].pose.position);
+            // 2.5: both hands with grip + trigger take the HUD wherever their rays are (to size it): the window's HUD
+            // moved or sized in the immersive mode (window_hud_pose being both's) stood elsewhere in the window, and the
+            // grips took the window. One hand alone takes it only with its ray or the hand on it, as before (one hand
+            // alone anywhere took it by chance, a trigger held for the game, and turned it out of sight)
+            const int o = 1 - h;
+            const bool otherReady = s.gripDown[o] && s.trig[o] > 0.6f && (s.grabbed[o] == 0 || s.grabbed[o] == 1);
+            const bool byTrigger = trigNow && otherReady && s.hudShown && (window || diorama) && panel != 2;
+            if (byTrigger) panel = 1;
+            if (diorama && s.gripDown[h] && !byTrigger) panel = 0;  // (the model's grip held: only by the trigger)
             if (panel) {
                 s.grabbed[h] = panel;
                 s.grabWindow[h] = window;
                 // its trigger not the game's while the HUD is held, whichever way it was taken
-                if (window) s.whTrigHold[h] = true;
+                if (window || byTrigger) s.whTrigHold[h] = true;
                 s.grabHand[h] = loc[h].pose.position;
                 const float* from = panel == 1 ? st.hudPose : st.dialogueOffset;
                 for (int i = 0; i < 3; i++) s.grabOffset[h][i] = from[i];
+                // 2.5: the other hand, holding what its grip took with its trigger held, takes the HUD with it
+                if (byTrigger && s.grabbed[o] == 0 && valid[o]) {
+                    s.grabbed[o] = 1;
+                    s.grabWindow[o] = window;
+                    s.whTrigHold[o] = true;
+                    s.grabHand[o] = loc[o].pose.position;
+                    for (int i = 0; i < 3; i++) s.grabOffset[o][i] = from[i];
+                }
                 pointerHaptic(h, 0.3f);
                 if (!window) xrlog("grip: moving the %s", panel == 1 ? "HUD" : "dialogues");
             }
@@ -3245,7 +3388,7 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
             s.grabbed[h] = 0;
         }
         s.gripDown[h] = down;
-        if (s.grabbed[h] && valid[h] && !s.grabWindow[h]) {
+        if (s.grabbed[h] && valid[h] && !s.grabWindow[h] && !s.hbOn) {
             const XrVector3f dp = vsub(loc[h].pose.position, s.grabHand[h]);
             float* to = s.grabbed[h] == 1 ? st.hudPose : st.dialogueOffset;
             to[0] = s.grabOffset[h][0] + dp.x;
@@ -3258,6 +3401,7 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
             publishSettings();
         }
     }
+    if (!window) hudBothGrips(loc, valid);
     if (window) {
         windowHudGrips(loc, valid, click);
     } else if (s.whHands) {
@@ -3267,11 +3411,13 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
         for (int h = 0; h < 2; h++)
             if (s.grabWindow[h]) s.grabbed[h] = 0, s.grabWindow[h] = false;
     }
-    const bool ambientHeld = !window && !diorama && ambient && st.ambientMove;
-    // a hand's ray on the giant screen (a little beyond its edges)
+    // 2.5: the window's ambience too (not the immersive mode's): the grips with no ray on the window hold it, as the
+    // giant screen's (before, both hands off the window only sized it, and one hand moved the window)
+    const bool ambientHeld = !diorama && !(window && st.immersive) && ambient && st.ambientMove;
+    // a hand's ray on the giant screen, or on the window (a little beyond its edges)
     auto aimOnScreen = [&]() {
-        const XrPosef frame = screenPose(st);
-        const float w = st.width * 1.2f;
+        const XrPosef frame = window ? windowPose(st) : screenPose(st);
+        const float w = (window ? st.windowWidth : st.width) * 1.2f;
         const XrExtent2Df size{w, w * 9.0f / 16.0f};
         for (int h = 0; h < 2; h++) {
             XrVector3f o, d;
@@ -3470,16 +3616,17 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
         if (sizing && !s.dragAmbient) xrlog("grip: both hands on the ambience (its size)");
         s.dragAmbient = sizing;
         if (s.dragHands && !hands && !s.dragAmbient)
-            window ? saveWindow() : diorama ? saveModel() : ambientHeld && !s.aimScreen ? saveAmbient() : saveScreen();
+            ambientHeld && !s.aimScreen ? saveAmbient() : window ? saveWindow() : diorama ? saveModel() : saveScreen();
         // with ambient_move (1.1.2): the screen when a hand's ray is on it as the grips close, else the
         // ambience; what was held before is saved when that changes with a grip still held
         const bool aim = ambientHeld && hands && aimOnScreen();
-        if (ambientHeld && s.dragHands && hands && aim != s.aimScreen) s.aimScreen ? saveScreen() : saveAmbient();
+        if (ambientHeld && s.dragHands && hands && aim != s.aimScreen)
+            s.aimScreen ? (window ? saveWindow() : saveScreen()) : saveAmbient();
         s.aimScreen = aim;
         const bool ambienceHeld = ambientHeld && !s.aimScreen;
         if (hands)
-            xrlog("grip: %s", window ? (hands == 3 ? "both hands on the window" : "moving the window")
-                              : ambienceHeld ? (hands == 3 ? "both hands on the ambience" : "moving the ambience")
+            xrlog("grip: %s", ambienceHeld ? (hands == 3 ? "both hands on the ambience" : "moving the ambience")
+                              : window ? (hands == 3 ? "both hands on the window" : "moving the window")
                               : !diorama ? (hands == 3 ? "both hands on the screen" : "moving the screen")
                               : hands == 3 ? "both hands on the model" : "moving the model");
         s.dragHands = hands;
@@ -3526,7 +3673,7 @@ void updateGrips(float gripL, float gripR, bool click, XrVector2f* stick, XrVect
         s.clickWas = click;
         return;
     }
-    if (window) {
+    if (window && !(ambientHeld && !s.aimScreen)) {
         // the window: one hand moves it and turns it about the vertical (the right stick's click while
         // holding puts it back), both hands also change its width
         if (!s.dragging) {
@@ -3965,6 +4112,8 @@ void locateHead() {
     h.head.tanRight = std::max(std::tan(views[0].fov.angleRight), std::tan(views[1].fov.angleRight)) * margin;
     h.head.tanDown = std::min(std::tan(views[0].fov.angleDown), std::tan(views[1].fov.angleDown)) * margin;
     h.head.tanUp = std::max(std::tan(views[0].fov.angleUp), std::tan(views[1].fov.angleUp)) * margin;
+    if (h.head.tanUp - h.head.tanDown > 1e-3f)
+        s_headAspect.store((h.head.tanRight - h.head.tanLeft) / (h.head.tanUp - h.head.tanDown), std::memory_order_relaxed);
     h.eyes[0] = views[0].pose;
     h.eyes[1] = views[1].pose;
     h.head.floorValid = false;
@@ -3998,7 +4147,64 @@ bool headForTag(uint32_t tag, HeadSnap& out) {
 
 // ---- Frames --------------------------------------------------------------------------------------
 
+// The HUD's height for a panel `w` wide (2.5): the game draws its 2D for the window's shape whatever the buffer's
+// (eye_aspect narrows it in the immersive mode and the model), so a panel keeps the window's shape when the buffer
+// is narrower than that; else the buffer's eye, as before
+float hudHeight(float w, int32_t eyeW) {
+    const float px = float(s.screenH) / float(std::max(eyeW, 1));
+    const float wa = s_windowAspect.load(std::memory_order_relaxed);
+    if (wa > 0.0f && std::fabs(1.0f / px - wa) > 0.02f * wa) return w / wa;
+    return w * px;
+}
+
 // Whether a sync file has signaled (Aurora's GPU is done with the frame), without waiting.
+// 2.5: the copy's timer (s.copyQueries): begin a query when one is free
+bool copyTimerBegin() {
+    if (!s.copyTimerChecked) {
+        s.copyTimerChecked = true;
+        const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        s.copyTimer = exts != nullptr && strstr(exts, "GL_EXT_disjoint_timer_query") != nullptr;
+        if (s.copyTimer) glGenQueries(4, s.copyQueries);
+    }
+    if (!s.copyTimer) return false;
+    // the oldest ones, done: read
+    while (s.copyQueryRead != s.copyQueryNext) {
+        const uint32_t i = s.copyQueryRead % 4;
+        GLuint avail = 0;
+        glGetQueryObjectuiv(s.copyQueries[i], GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (!avail) break;
+        GLuint ns = 0;
+        glGetQueryObjectuiv(s.copyQueries[i], GL_QUERY_RESULT, &ns);
+        GLint disjoint = 0;
+        glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+        if (!disjoint) {
+            const int k = s.copyQueryCaptured[i] ? 1 : 0;
+            s.copyMsAll[k] += double(ns) / 1e6;
+            s.copyCount[k]++;
+        }
+        s.copyQueryRead++;
+    }
+    if (s.copyQueryNext - s.copyQueryRead >= 4) return false;  // all in flight: this one not timed
+    glBeginQuery(GL_TIME_ELAPSED_EXT, s.copyQueries[s.copyQueryNext % 4]);
+    return true;
+}
+
+void copyTimerEnd(bool captured) {
+    glEndQuery(GL_TIME_ELAPSED_EXT);
+    s.copyQueryCaptured[s.copyQueryNext % 4] = captured;
+    s.copyQueryNext++;
+}
+
+void copyTimerLog() {
+    if (!s.copyTimer || s.copyCount[0] + s.copyCount[1] == 0) return;
+    xrlog("the copy from Aurora: GPU %.2f ms the whole frame (%u), %.2f ms the eyes to the reprojection and the HUD "
+          "alone to the screen (%u)",
+          s.copyCount[0] ? s.copyMsAll[0] / s.copyCount[0] : 0.0, s.copyCount[0],
+          s.copyCount[1] ? s.copyMsAll[1] / s.copyCount[1] : 0.0, s.copyCount[1]);
+    s.copyMsAll[0] = s.copyMsAll[1] = 0.0;
+    s.copyCount[0] = s.copyCount[1] = 0;
+}
+
 bool fenceSignaled(int fd) {
     if (fd < 0) return true;
     pollfd p{fd, POLLIN, 0};
@@ -4032,6 +4238,7 @@ bool copyNewestFrame() {
         if (s.heldFrame.depth != nullptr) AHardwareBuffer_acquire(s.heldFrame.depth);
         s.held = true;
         s.heldSinceNs = monotonicNs();
+        setGateFd(s.heldFrame.syncFd);  // 2.5 (gpu_gate)
     }
     // (the eyes' depth's too, Aurora patch 0042: -1 without it, signaled at once)
     if (!fenceSignaled(s.heldFrame.syncFd) || !fenceSignaled(s.heldFrame.depthSyncFd)) {
@@ -4040,6 +4247,7 @@ bool copyNewestFrame() {
     }
     AuroraXrFrame f = s.heldFrame;
     s.held = false;
+    setGateFd(-1);  // 2.5 (gpu_gate): done
     s.heldWaitNs += monotonicNs() - s.heldSinceNs;
     if (s.lastSerial != 0 && f.serial > s.lastSerial + 1) s.skipped += f.serial - s.lastSerial - 1;
     s_framesLost.store(s.skipped, std::memory_order_relaxed);
@@ -4078,6 +4286,10 @@ bool copyNewestFrame() {
     bool reprojCaptured = false;
     const GLuint tex = textureFor(f.buffer);
     bool copied = false;
+    // 2.5: the eyes' pose for this frame's tag, known before the copy: a frame reprojection will show (its eyes
+    // into the reprojection's copy) has only its HUD and ambience copied into the screen swapchain
+    HeadSnap h;
+    const bool known = reprojFrame && headForTag(f.tag, h) && h.head.tag == f.tag;
     if (tex && ensureSwapchain(f.width, f.height)) {
         uint32_t idx = 0;
         XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -4085,8 +4297,7 @@ bool copyNewestFrame() {
         wait.timeout = XR_INFINITE_DURATION;
         if (ok(xrAcquireSwapchainImage(s.swapchain, &acq, &idx), "xrAcquireSwapchainImage") &&
             ok(xrWaitSwapchainImage(s.swapchain, &wait), "xrWaitSwapchainImage")) {
-            glBindFramebuffer(GL_FRAMEBUFFER, s.fbos[idx]);
-            glViewport(0, 0, GLsizei(s.screenW), GLsizei(s.screenH));
+            const bool timing = copyTimerBegin();
             glDisable(GL_BLEND);
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_CULL_FACE);
@@ -4098,13 +4309,10 @@ bool copyNewestFrame() {
             if (f.ambient && f.hud) glUniform2f(s.copyUHud, 0.4f, 0.6f);
             else glUniform2f(s.copyUHud, 0.6667f, 2.0f);
             glUniform2f(s.copyUFlat, 0.0f, 0.06f);  // (the copy shader's flat edges: unused since 1.1.9)
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            if (reprojFrame) {
-                // the eyes (the buffer's first two parts) again into the reprojection's own copy, with the same
-                // program and uniforms, so it has them as the swapchain does; then the depth, texel for texel
-                const uint32_t parts = (f.hud ? 3 : 2) + (f.ambient ? 2 : 0);
+            const uint32_t parts = (f.hud ? 3 : 2) + (f.ambient ? 2 : 0);
+            if (known) {
+                // the eyes (the buffer's first two parts) into the reprojection's own copy, with the copy's program
+                // and uniforms; then the depth, texel for texel
                 if (wqr::beginColor(f.width, f.height, f.width / parts, s.srgb)) {
                     glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_2D, tex);  // (beginColor may have bound its own while making it)
@@ -4112,7 +4320,23 @@ bool copyNewestFrame() {
                     wqr::captureDepth(f.depth, f.depthWidth, f.depthHeight);
                     reprojCaptured = true;
                 }
+                glUseProgram(s.copyProg);  // (as it was, whatever the capture bound)
             }
+            glBindFramebuffer(GL_FRAMEBUFFER, s.fbos[idx]);
+            glViewport(0, 0, GLsizei(s.screenW), GLsizei(s.screenH));
+            // 2.5: captured, the eyes are the reprojection's: the swapchain gets the HUD and the ambience alone (the
+            // columns after the eyes), a third of the copy where it was all of it and the eyes again
+            const GLint eyesEnd = reprojCaptured ? GLint(2 * (s.screenW / parts)) : 0;
+            if (eyesEnd > 0) {
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(eyesEnd, 0, GLsizei(s.screenW) - eyesEnd, GLsizei(s.screenH));
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glDisable(GL_SCISSOR_TEST);
+            s.eyesInScreen = !reprojCaptured;
+            if (timing) copyTimerEnd(reprojCaptured);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             xrReleaseSwapchainImage(s.swapchain, &rel);
@@ -4141,14 +4365,13 @@ bool copyNewestFrame() {
         // reprojection: this frame's eyes and depth kept (or none: it is shown as before), with the eyes' poses and
         // the frustum it was drawn for, taken now (its own tag only: never the newest pose in its place)
         if (wqr::mode() > 0) {
-            HeadSnap h;
-            const bool known = reprojCaptured && headForTag(f.tag, h) && h.head.tag == f.tag;
-            const XrFovf fov = !known   ? XrFovf{}
+            const bool captured = reprojCaptured && known;
+            const XrFovf fov = !captured   ? XrFovf{}
                                : h.fitted ? XrFovf{std::atan(h.fit[0]), std::atan(h.fit[1]), std::atan(h.fit[3]),
                                                  std::atan(h.fit[2])}
                                           : XrFovf{std::atan(h.head.tanLeft), std::atan(h.head.tanRight),
                                                    std::atan(h.head.tanUp), std::atan(h.head.tanDown)};
-            wqr::commit(known, f.tag, known ? h.eyes : nullptr, fov, known && h.windowMask ? &h.windowAt : nullptr,
+            wqr::commit(captured, f.tag, captured ? h.eyes : nullptr, fov, captured && h.windowMask ? &h.windowAt : nullptr,
                         h.windowHalf[0], h.windowHalf[1]);
         }
         s.haveScreen = true;
@@ -4158,6 +4381,13 @@ bool copyNewestFrame() {
                   "waited for Aurora's GPU, %.1f ms a frame",
                   s.frames, f.serial, f.width, f.height, s.skipped, s.framesWithoutFence, s.framesHeld,
                   s.frames > 0 ? double(s.heldWaitNs) / 1e6 / double(s.frames) : 0.0);
+            copyTimerLog();
+            {
+                const uint32_t w = s_gateWaits.exchange(0), to = s_gateTimeouts.exchange(0);
+                const uint64_t ns = s_gateWaitNs.exchange(0);
+                xrlog("gpu_gate: the game waited for the GPU %u times (%.1f ms on average, %u at the limit) in the "
+                      "last 600 frames", w, w ? double(ns) / 1e6 / w : 0.0, to);
+            }
         }
     }
     return s.haveScreen;
@@ -4572,7 +4802,9 @@ void runFrame() {
         const XrPosef reprojWindowAt = windowPose(s.settings);
         if (!(s.settings.reprojection > 0 &&
               wqr::render(s.session, s.space, s.frame.predictedDisplayTime, s.frameTag, s.srgb, &reprojWindowAt,
-                          0.5f * s.settings.windowWidth, 0.5f * s.settings.windowWidth * 9.0f / 16.0f, projViews))) {
+                          0.5f * s.settings.windowWidth, 0.5f * s.settings.windowWidth * 9.0f / 16.0f, projViews)) &&
+            // 2.5: the screen swapchain without this frame's eyes: the last pass reprojected, as it was
+            !(!s.eyesInScreen && wqr::lastPass(projViews))) {
             for (int eye = 0; eye < 2; eye++) {
                 projViews[eye].pose = drawnFor.eyes[eye];
                 projViews[eye].fov = fov;
@@ -4636,7 +4868,7 @@ void runFrame() {
             const bool panelOpen = wqp::isOpen();
             if (s_menuOpen.load()) {
                 // the options menu: the panel floating in front of the player, where it opened
-                const float w = 1.3f, h = w * float(s.screenH) / float(eyeW);
+                const float w = 1.3f, h = hudHeight(w, eyeW);
                 hud.subImage.imageRect = full;
                 hud.pose = s.menuPose;
                 hud.size = {w, h};
@@ -4687,11 +4919,11 @@ void runFrame() {
                     const int32_t x0 = int32_t(eyeW * 0.08f), y0 = int32_t(s.screenH * 0.60f);
                     const int32_t cw = int32_t(eyeW * 0.84f), ch = int32_t(s.screenH * 0.38f);
                     hud.subImage.imageRect = {{2 * eyeW + x0, y0}, {cw, ch}};
-                    const float w = 0.8f * st.windowWidth, h = w * float(ch) / float(cw);
+                    const float w = 0.8f * st.windowWidth, h = hudHeight(w, eyeW) * (0.38f / 0.84f);  // (cw x ch's share)
                     hud.pose.position = onWindow(st, 0.0f, hh + 0.03f + 0.5f * h, 0.0f);
                     hud.size = {w, h};
                 } else {
-                    const float w = st.windowWidth, h = w * float(s.screenH) / float(eyeW);
+                    const float w = st.windowWidth, h = hudHeight(w, eyeW);
                     hud.subImage.imageRect = full;
                     placeWindowHud(0.0f, -hh - 0.02f - 0.5f * h, 0.0f, w, h);
                 }
@@ -4702,7 +4934,7 @@ void runFrame() {
                 // its middle at the bubble's, facing the player. (The eyes' pictures are the head's
                 // views of the model: there is no picture of the game camera's own to show; drawing
                 // the world a third time for one would cost as much as an eye.)
-                const float w = std::max(1.2f, st.hudWidth), h = w * float(s.screenH) / float(eyeW);
+                const float w = std::max(1.2f, st.hudWidth), h = hudHeight(w, eyeW);
                 hud.subImage.imageRect = full;
                 hud.pose.position = {st.tableX - r - 0.08f - 0.5f * w, std::min(midY, latestHeadPos().y - 0.1f),
                                      -st.tableDistance};
@@ -4717,7 +4949,7 @@ void runFrame() {
                 const int32_t cw = int32_t(eyeW * 0.84f), ch = int32_t(s.screenH * 0.38f);
                 hud.subImage.imageRect = {{2 * eyeW + x0, y0}, {cw, ch}};
                 const float w = 1.1f * (st.tableDistance + st.dialogueBack) / std::max(0.3f, st.tableDistance);
-                const float h = w * float(ch) / float(cw);
+                const float h = hudHeight(w, eyeW) * (0.38f / 0.84f);  // (cw x ch's share, 2.5)
                 // above the model, but never higher than the eyes (a large bubble's top can be far above)
                 const float aboveY = std::min(midY + r + 0.08f + 0.5f * h, latestHeadPos().y - 0.05f);
                 hud.pose.position = {st.tableX + st.dialogueOffset[0], aboveY + st.dialogueOffset[1],
@@ -4730,7 +4962,7 @@ void runFrame() {
                 s.dialogueSize = hud.size;
             } else {
                 // the HUD: a large panel fixed in the room (hud_pose), where a grip on it put it
-                const float w = st.hudWidth, h = w * float(s.screenH) / float(eyeW);
+                const float w = st.hudWidth, h = hudHeight(w, eyeW);
                 hud.subImage.imageRect = full;
                 hud.pose.position = {st.hudPose[0], st.hudPose[1], st.hudPose[2]};
                 const float yaw = st.hudPose[3] * 0.0174532925f;
@@ -4809,15 +5041,37 @@ void runFrame() {
         const int pl = updatePanelPointer(pointerQuads);
         if (wqp::layer(s.space, &panelQuad)) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&panelQuad;
         for (int i = 0; i < pl; i++) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&pointerQuads[i];
-    } else if (!menuOpen && (s.settings.diorama || s.settings.window) && (s.hudShown || s.dialogueShown)) {
+    } else if (!menuOpen && !s_laserOn.load() && (s.settings.diorama || s.settings.window) && (s.hudShown || s.dialogueShown)) {
         const int pl = updatePanelRays(pointerQuads);
         for (int i = 0; i < pl; i++) layers[layerCount++] = (const XrCompositionLayerBaseHeader*)&pointerQuads[i];
     }
     // the immersive mode's laser, from the right hand while aiming (1.3.4): its ray for the game, every frame
+    // (2.5: the model's and the window's too)
     XrCompositionLayerQuad laserQuad, laserDot;
-    if (s.settings.immersive) {
+    float turnX = 0.0f, turnY = 0.0f;
+    if (s.settings.immersive || s.settings.diorama || s.settings.window) {
         XrVector3f lo, ld;
         const bool have = aimRay(1, &lo, &ld);
+        // 2.5: the window's edges (the outer fifth of each half, and beyond it) turn the camera while aiming
+        if (have && s_laserOn.load() && s.settings.window && !s.settings.immersive && !menuOpen) {
+            const Settings& st = s.settings;
+            const XrPosef wp = windowPose(st);
+            const XrQuaternionf inv{-wp.orientation.x, -wp.orientation.y, -wp.orientation.z, wp.orientation.w};
+            const XrVector3f o = qrot(inv, vsub(lo, wp.position)), d = qrot(inv, ld);
+            if (d.z < -1e-3f && o.z > 0.0f) {
+                const float t = -o.z / d.z;
+                const float u = (o.x + d.x * t) / (0.5f * st.windowWidth);
+                const float v = (o.y + d.y * t) / (0.5f * st.windowWidth * 9.0f / 16.0f);
+                auto edge = [](float a) {
+                    const float m = std::fabs(a);
+                    // (half the stick at most: the camera at half the speed of the first try)
+                    const float k = m <= 0.8f ? 0.0f : m >= 1.0f ? 0.5f : (m - 0.8f) / 0.2f * 0.4f;
+                    return a < 0.0f ? -k : k;
+                };
+                (void)u;  // (sideways: the player's own stick, 2.5)
+                turnY = edge(v);
+            }
+        }
         {
             std::lock_guard lock{s_laserLock};
             s_laserValid = have;
@@ -4851,6 +5105,8 @@ void runFrame() {
             }
         }
     }
+    s_aimTurnX.store(turnX);
+    s_aimTurnY.store(turnY);
     // the model's (or the window's, or the screen's) size while both hands scale it, above it; or the
     // world's scale while the right stick changes it (a grip held)
     if (SDL_GetTicks() < s.sizeShownUntil) {
@@ -5085,6 +5341,26 @@ extern "C" const char* wq_xr_resolution_key(void) {
     return activeResolutionKey(s_sharedSettings);
 }
 
+// 2.5 (eye_aspect): the shape (width / height) the game's buffer should have, 0 for the window's. The immersive
+// mode and the model draw each eye with the head's frustum (pc_vr_diorama.cpp), nearly square, into a buffer of
+// the window's shape (1.87:1): ~1.6 times the pixels across that the eye gets. Their own resolution key decides
+// (as activeResolution): the title or a cutscene on the giant screen keep the window's shape. In steps of 0.05,
+// so a frustum that moves a little (the IPD) does not make the buffers anew. The game thread, every frame.
+extern "C" float wq_xr_eye_aspect(float windowAspect) {
+    if (windowAspect > 0.0f) s_windowAspect.store(windowAspect, std::memory_order_relaxed);
+    if (s.settingsPath[0] == '\0') return 0.0f;
+    std::lock_guard lock{s_shared};
+    const Settings& st = s_sharedSettings;
+    if (!st.eyeAspect) return 0.0f;
+    const char* key = activeResolutionKey(st);
+    if (strcmp(key, "immersive_resolution") != 0 && strcmp(key, "diorama_resolution") != 0) return 0.0f;
+    const float a = s_headAspect.load(std::memory_order_relaxed);
+    if (!(a > 0.5f && a < 3.0f)) return 0.0f;
+    const float stepped = std::round(a * 20.0f) / 20.0f;
+    // never wider than the window's (nothing to gain)
+    return windowAspect > 0.0f && stepped >= windowAspect ? 0.0f : stepped;
+}
+
 extern "C" void wq_xr_set_camera_heading(float heading, bool rotate, bool dialogue) {
     s_camHeading.store(heading);
     s_camHeadingValid.store(true);
@@ -5164,6 +5440,43 @@ extern "C" void wq_xr_menu_state(bool open, float width, float height, bool hove
     s_menuW.store(width);
     s_menuH.store(height);
     s_menuHovered.store(hovered);
+}
+
+extern "C" bool wq_xr_focused(void) { return s_focusedShared.load(); }
+extern "C" void wq_xr_set_aim_invert(bool on) { s_aimInvert.store(on); }
+
+// 2.5 (gpu_gate): from the game's thread before a new frame: while the headset waits for the GPU to finish a frame it
+// took, a frame drawn now would be replaced before it is shown (the GPU's work thrown away, a skipped frame): wait for
+// it, up to gpu_gate_ms. Returns the ms waited.
+extern "C" float wq_xr_gpu_gate(void) {
+    bool on;
+    float maxMs;
+    {
+        std::lock_guard lock{s_shared};
+        if (!s_sharedRunning) return 0.0f;
+        on = s_sharedSettings.gpuGate;
+        maxMs = s_sharedSettings.gpuGateMs;
+    }
+    if (!on || !s_focusedShared.load()) return 0.0f;
+    int fd;
+    {
+        std::lock_guard lock{s_gateLock};
+        fd = s_gateFd >= 0 ? dup(s_gateFd) : -1;
+    }
+    if (fd < 0) return 0.0f;
+    pollfd p{fd, POLLIN, 0};
+    if (poll(&p, 1, 0) > 0) {  // done already
+        close(fd);
+        return 0.0f;
+    }
+    const uint64_t t0 = monotonicNs();
+    const int r = poll(&p, 1, int(maxMs + 0.5f));
+    close(fd);
+    const uint64_t dt = monotonicNs() - t0;
+    s_gateWaits.fetch_add(1);
+    s_gateWaitNs.fetch_add(dt);
+    if (r == 0) s_gateTimeouts.fetch_add(1);
+    return float(double(dt) / 1e6);
 }
 
 extern "C" bool wq_xr_head(WqXrHead* out) {
