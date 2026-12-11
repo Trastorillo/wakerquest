@@ -1750,7 +1750,10 @@ bool pc_vr_view_begin(view_class* view) {
     // screen, nor when Z fixes a target), the right hand's laser aims (in the window, through it; its edges turn the
     // camera, wq_xr.cpp). Not in a special scene. The world from the room is this frame's (windowBegin, the model's).
     s.immersiveMode = table.immersive;
-    s.handAimMode = !specialScene && (table.immersive || (table.diorama && !table.window));
+    // 2.61: the window too, as the immersive mode and the model: no first-person camera, Link seen from behind turns
+    // to where the laser lands (2.5's window kept the game's first-person camera: only his arm was seen, and the shot
+    // went along the camera's heading, not to the red dot)
+    s.handAimMode = !specialScene && (table.immersive || table.diorama || table.window);
     s.laserAim = (table.immersive || table.window || table.diorama) && !specialScene &&
                  dComIfGp_checkPlayerStatus0(0, daPyStts0_BOW_AIM_e | daPyStts0_BOOMERANG_AIM_e |
                                                     daPyStts0_HOOKSHOT_AIM_e | daPyStts0_ROPE_AIM_e) != 0;

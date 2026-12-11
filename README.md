@@ -19,6 +19,12 @@ de tu propia ISO cada vez que arranca.
 4. Las opciones de pantalla, 3D, maqueta, ventana y ambiente están en el panel de ajustes de las gafas, que se
    abre y se cierra con grip izquierdo + Y.
 
+### Novedades de la 2.61
+
+- **Apuntar en modo Ventana como en Inmersivo y Maqueta:** con el arco, el bumerán, el gancho y el garfio la cámara
+  se queda detrás de Link (ya no pasa a primera persona, donde solo se veía su brazo) y Link gira hacia el punto rojo
+  del láser de la mano derecha, así que los tiros van donde apuntas.
+
 ### Novedades de la 2.60
 
 - **Aviso de actualización al arrancar:** el juego mira en GitHub si hay una versión nueva. Si la hay, aparece una

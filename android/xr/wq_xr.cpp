@@ -5274,7 +5274,8 @@ void runFrame() {
         XrVector3f lo, ld;
         const bool have = aimRay(1, &lo, &ld);
         // 2.5: the window's edges (the outer fifth of each half, and beyond it) turn the camera while aiming
-        if (have && s_laserOn.load() && s.settings.window && !s.settings.immersive && !menuOpen) {
+        // 2.61: off: the window aims as the immersive mode now (no first-person camera to turn)
+        if (false && have && s_laserOn.load() && s.settings.window && !s.settings.immersive && !menuOpen) {
             const Settings& st = s.settings;
             const XrPosef wp = windowPose(st);
             const XrQuaternionf inv{-wp.orientation.x, -wp.orientation.y, -wp.orientation.z, wp.orientation.w};
